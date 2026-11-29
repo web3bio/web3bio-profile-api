@@ -187,7 +187,7 @@ describe("Test For Universal Profile API", () => {
     },
     {
       name: "farcaster,address resolves suji",
-      path: "/profile/farcaster,0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+      path: "/profile/farcaster,0xc648dbbe0a20f850ff5ef2aa73ffb5a149befca2",
       assertJson: (json) => {
         expect(json[0].platform).toBe("farcaster");
         expect(json[0].identity).toBe("suji");

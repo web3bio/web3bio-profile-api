@@ -10,8 +10,8 @@ describe("Test For Farcaster NS API", () => {
       },
     },
     {
-      name: "0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
-      path: "/ns/farcaster/0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+      name: "0xc648dbbe0a20f850ff5ef2aa73ffb5a149befca2",
+      path: "/ns/farcaster/0xc648dbbe0a20f850ff5ef2aa73ffb5a149befca2",
       assertJson: (json) => {
         expect(json.identity).toBe("suji");
         expect(json.address).toBeTruthy();
