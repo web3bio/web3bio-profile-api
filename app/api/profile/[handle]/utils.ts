@@ -549,24 +549,22 @@ export const resolveWithIdentityGraph = async ({
   }
 
   const processedResponse = await processJson(response);
-  const extractedProfiles = removeConflictingAddressProfile(
-    extractProfilesFromGraph(processedResponse, includeWeb2Platforms),
+  const extractedProfiles = extractProfilesFromGraph(
+    processedResponse,
+    includeWeb2Platforms,
   );
-  const sortedProfiles = sortProfilesByPriority(
-    extractedProfiles,
+  const directTarget = { identity: handle, platform };
+  const visibleProfiles = filterAssociatedLensProfiles
+    ? extractedProfiles.filter(
+        (profile) => !shouldFilterAssociatedLensProfile(profile, directTarget),
+      )
+    : extractedProfiles;
+  const responseProfiles = sortProfilesByPriority(
+    removeConflictingAddressProfile(visibleProfiles),
     platform,
     handle,
     includeWeb2Platforms,
   );
-  const responseProfiles = filterAssociatedLensProfiles
-    ? sortedProfiles.filter(
-        (profile) =>
-          !shouldFilterAssociatedLensProfile(profile, {
-            identity: handle,
-            platform,
-          }),
-      )
-    : sortedProfiles;
   const farcasterProfiles = extractedProfiles.filter(
     (p) => p.aliases && p.platform === Platform.farcaster,
   );
