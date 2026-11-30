@@ -22,6 +22,15 @@ function normalizedPath(pathname: string): string {
 
   try {
     let handle = decodeURIComponent(pathname.slice(separator + 1));
+    // Preserve identity case for social account lookups.
+    if (
+      prefix === "/social/identities/" ||
+      prefix === "/social/associate/" ||
+      prefix === "/social/besties/" ||
+      /^\/social\/following\/[^/]+\/$/i.test(prefix)
+    ) {
+      return prefix + encodeURIComponent(handle);
+    }
     if (/^\/(?:profile|ns)\/batch\/(?:universal\/)?$/.test(prefix)) {
       const ids: unknown = JSON.parse(handle);
       if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
@@ -74,6 +83,7 @@ export function getCacheKeysToClear(
     `/credential/${id}`,
     `/badge/${identity}`,
     `/badge/${id}`,
+    `/social/identities/${id}`,
     `/wallet/${identity}`,
     `/wallet/${id}`,
     `/search?identity=${encodeURIComponent(identity)}&platform=${platform}`,

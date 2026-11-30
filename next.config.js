@@ -23,6 +23,17 @@ const nextConfig = {
         destination: "/",
         permanent: true,
       },
+      {
+        // OpenNext matches the generated regex without case-insensitive flags.
+        source: "/:legacy([sS][oO][cC][iI][aA][lL][gG][rR][aA][pP][hH])/:path*",
+        destination: "/social/:path*",
+        permanent: true,
+      },
+      {
+        source: "/api/social/:path*",
+        destination: "/social/:path*",
+        permanent: true,
+      },
     ];
   },
 
@@ -36,7 +47,7 @@ const nextConfig = {
           { key: "Access-Control-Allow-Origin", value: "*" },
           {
             key: "Access-Control-Allow-Methods",
-            value: "GET, OPTIONS, HEAD",
+            value: "GET, POST, OPTIONS, HEAD",
           },
           {
             key: "Access-Control-Allow-Headers",

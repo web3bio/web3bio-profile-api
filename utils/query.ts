@@ -22,6 +22,9 @@ export enum QueryType {
   GET_SEARCH_SUGGEST = "GET_SEARCH_SUGGEST",
   GET_SEARCH_QUERY = "GET_SEARCH_QUERY",
   GET_SOCIAL_GRAPH = "GET_SOCIAL_GRAPH",
+  GET_ASSOCIATED_ACCOUNTS = "GET_ASSOCIATED_ACCOUNTS",
+  GET_FOLLOWING_ASSOCIATED_ACCOUNTS = "GET_FOLLOWING_ASSOCIATED_ACCOUNTS",
+  GET_BESTIES_ASSOCIATED_ACCOUNTS = "GET_BESTIES_ASSOCIATED_ACCOUNTS",
   GET_WALLET_QUERY = "GET_WALLET_QUERY",
   REFRESH_DOMAIN = "REFRESH_DOMAIN",
 }
@@ -580,6 +583,122 @@ const GET_SOCIAL_GRAPH = `
   }
 `;
 
+const GET_ASSOCIATED_ACCOUNTS = `
+  query GET_ASSOCIATED_ACCOUNTS($queryIds: [String!]!) {
+    batchAssociatedAccountsLookup(queryIds: $queryIds) {
+      queryId
+      profile {
+        id
+        uid
+        identity
+        platform
+        network
+        address
+        avatar
+        description
+      }
+      associatedAccounts {
+        id
+        uid
+        identity
+        platform
+        network
+        address
+        avatar
+        description
+      }
+    }
+  }
+`;
+
+const ASSOCIATED_ACCOUNT_PROFILE_FRAGMENT = `
+  fragment AssociatedAccountProfile on IdentityProfileSimplified {
+    id
+    uid
+    identity
+    platform
+    network
+    address
+    avatar
+    description
+  }
+`;
+
+const GET_FOLLOWING_ASSOCIATED_ACCOUNTS = `
+  query GET_FOLLOWING_ASSOCIATED_ACCOUNTS(
+    $sourcePlatform: Platform!
+    $sourceIdentity: String!
+    $targetPlatform: Platform!
+    $page: Union!
+    $totalPage: Union!
+  ) {
+    searchFollowingAssociatedAccounts(
+      sourcePlatform: $sourcePlatform
+      sourceIdentity: $sourceIdentity
+      targetPlatform: $targetPlatform
+      page: $page
+      totalPage: $totalPage
+    ) {
+      pagination {
+        total
+        hasMore
+        page
+        limit: totalPage
+      }
+      queryId
+      profile { ...AssociatedAccountProfile }
+      following {
+        queryId
+        profile { ...AssociatedAccountProfile }
+        associatedAccounts { ...AssociatedAccountProfile }
+      }
+    }
+  }
+
+${ASSOCIATED_ACCOUNT_PROFILE_FRAGMENT}
+`;
+
+const GET_BESTIES_ASSOCIATED_ACCOUNTS = `
+  query GET_BESTIES_ASSOCIATED_ACCOUNTS(
+    $sourceIdentity: String!
+    $page: Union!
+    $totalPage: Union!
+    $includeDetails: Boolean! = false
+  ) {
+    searchBestiesAssociatedAccounts(
+      sourcePlatform: farcaster
+      sourceIdentity: $sourceIdentity
+      targetPlatform: lens
+      page: $page
+      totalPage: $totalPage
+    ) {
+      pagination {
+        total
+        hasMore
+        page
+        limit: totalPage
+      }
+      queryId @include(if: $includeDetails)
+      profile { ...AssociatedAccountProfile }
+      besties {
+        queryId @include(if: $includeDetails)
+        profile { ...AssociatedAccountProfile }
+        score @include(if: $includeDetails) {
+          bestiesScore
+          followType
+          commentCount
+          mentionCount
+          shareCount
+          likeCount
+        }
+        associatedAccounts { ...AssociatedAccountProfile }
+      }
+    }
+  }
+
+${ASSOCIATED_ACCOUNT_PROFILE_FRAGMENT}
+`;
+
 const REFRESH_DOMAIN = `
   query REFRESH_DOMAIN($platform: Platform!, $identity: String!) {
     domainRefresh(platform: $platform, identity: $identity) {
@@ -601,6 +720,9 @@ const QUERY_MAP = new Map<QueryType, string>([
   [QueryType.GET_SEARCH_SUGGEST, GET_SEARCH_SUGGEST],
   [QueryType.GET_SEARCH_QUERY, GET_SEARCH_QUERY],
   [QueryType.GET_SOCIAL_GRAPH, GET_SOCIAL_GRAPH],
+  [QueryType.GET_ASSOCIATED_ACCOUNTS, GET_ASSOCIATED_ACCOUNTS],
+  [QueryType.GET_FOLLOWING_ASSOCIATED_ACCOUNTS, GET_FOLLOWING_ASSOCIATED_ACCOUNTS],
+  [QueryType.GET_BESTIES_ASSOCIATED_ACCOUNTS, GET_BESTIES_ASSOCIATED_ACCOUNTS],
   [QueryType.GET_WALLET_QUERY, GET_WALLET_QUERY],
   [QueryType.REFRESH_DOMAIN, REFRESH_DOMAIN],
 ]);

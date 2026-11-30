@@ -16,10 +16,10 @@ describe("Test For NS API web2 query", () => {
       },
     },
     {
-      name: "brantlymillegan.twitter",
-      path: "/ns/brantlymillegan.twitter",
+      name: "dwr.twitter",
+      path: "/ns/dwr.twitter",
       assertJson: (json) => {
-        expect(json[0].identity).toBe("brantly.eth");
+        expect(json[0]).toMatchObject({ platform: "farcaster", identity: "dwr" });
       },
     },
     {
