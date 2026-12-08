@@ -12,7 +12,7 @@ describe("Test For NS API web2 query", () => {
       name: "tedko.github",
       path: "/ns/tedko.github",
       assertJson: (json) => {
-        expect(json[0].identity).toBe("sujiyan.eth");
+        expect(json[0].identity).toBe("sujiyan.base.eth");
       },
     },
     {
@@ -26,7 +26,7 @@ describe("Test For NS API web2 query", () => {
       name: "sujiyan.discord",
       path: "/ns/sujiyan.discord",
       assertJson: (json) => {
-        expect(json[0].identity).toBe("sujiyan.eth");
+        expect(json[0].identity).toBe("sujiyan.base.eth");
       },
     },
     {
@@ -40,7 +40,7 @@ describe("Test For NS API web2 query", () => {
       name: "jktedko.reddit",
       path: "/ns/jktedko.reddit",
       assertJson: (json) => {
-        expect(json[0].identity).toBe("sujiyan.eth");
+        expect(json[0].identity).toBe("sujiyan.base.eth");
       },
     },
     {

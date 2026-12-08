@@ -1,6 +1,20 @@
 import { expectJsonCase } from "./helpers/api-assertions";
 
 describe("Test For Credential API", () => {
+  const assertSlowmistHacked = (json) => {
+    expect(json.isRisky).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "ethereum,0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+          credentialSource: "slowmist",
+          type: "category",
+          value: "hacked",
+          label: "Compromised",
+        }),
+      ]),
+    );
+  };
+
   const cases = [
     {
       name: "ggmonster.farcaster",
@@ -49,6 +63,16 @@ describe("Test For Credential API", () => {
           true,
         );
       },
+    },
+    {
+      name: "0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+      path: "/credential/0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+      assertJson: assertSlowmistHacked,
+    },
+    {
+      name: "lens,newtest.lens",
+      path: "/credential/lens,newtest.lens",
+      assertJson: assertSlowmistHacked,
     },
   ];
 

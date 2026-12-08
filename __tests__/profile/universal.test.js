@@ -3,17 +3,16 @@ import { expectJsonCase, findByPlatform } from "../helpers/api-assertions";
 describe("Test For Universal Profile API", () => {
   const cases = [
     {
-      name: "0x7cb... profile identity",
-      path: "/profile/0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+      name: "0x9a9... profile identity",
+      path: "/profile/0x9a96f14e39fe946014ff1a11540c4d4f7b441006",
       assertJson: (json) => {
         expect(json[0].address).toBe(
-          "0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+          "0x9a96f14e39fe946014ff1a11540c4d4f7b441006",
         );
-        expect(json[0].displayName).toBe("sujiyan.eth");
+        expect(json[0].identity).toBe("sujiyan.lens");
         expect(json.some((x) => x.identity === "ff-2296550846.lens")).toBe(
           false,
         );
-        expect(json[2].platform).toBe("basenames");
       },
     },
     {
@@ -51,14 +50,19 @@ describe("Test For Universal Profile API", () => {
       },
     },
     {
-      name: "sujiyan.eth cross-platform coherence",
-      path: "/profile/sujiyan.eth",
+      name: "sujiyan.lens cross-platform coherence",
+      path: "/profile/sujiyan.lens",
       assertJson: (json) => {
-        expect(findByPlatform(json, "lens")?.address).toBeTruthy();
-        expect(findByPlatform(json, "ens")?.address).toBeTruthy();
+        expect(findByPlatform(json, "lens")?.address).toBe(
+          "0x9a96f14e39fe946014ff1a11540c4d4f7b441006",
+        );
+        expect(findByPlatform(json, "basenames")?.address).toBeTruthy();
         expect(
           findByPlatform(json, "farcaster")?.social?.follower,
         ).toBeTruthy();
+        expect(json.some((x) => x.identity === "ff-2296550846.lens")).toBe(
+          false,
+        );
       },
     },
     {
@@ -161,11 +165,11 @@ describe("Test For Universal Profile API", () => {
       },
     },
     {
-      name: "twitter,suji_yan resolves ens",
+      name: "twitter,suji_yan resolves basenames",
       path: "/profile/twitter,suji_yan",
       assertJson: (json) => {
-        expect(json[0].platform).toBe("ens");
-        expect(json[0].identity).toBe("sujiyan.eth");
+        expect(json[0].platform).toBe("basenames");
+        expect(json[0].identity).toBe("sujiyan.base.eth");
       },
     },
     {

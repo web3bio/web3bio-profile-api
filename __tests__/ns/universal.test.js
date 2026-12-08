@@ -3,11 +3,13 @@ import { expectJsonCase, findByPlatform } from "../helpers/api-assertions";
 describe("Test For Universal NS API", () => {
   const cases = [
     {
-      name: "sujiyan.lens keeps lens/ens address aligned",
+      name: "sujiyan.lens resolves lens and basenames addresses",
       path: "/ns/sujiyan.lens",
       assertJson: (json) => {
-        expect(findByPlatform(json, "lens")?.address).toBeTruthy();
-        expect(findByPlatform(json, "ens")?.address).toBeTruthy();
+        expect(findByPlatform(json, "lens")?.address).toBe(
+          "0x9a96f14e39fe946014ff1a11540c4d4f7b441006",
+        );
+        expect(findByPlatform(json, "basenames")?.address).toBeTruthy();
       },
     },
     {

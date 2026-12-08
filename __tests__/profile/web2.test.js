@@ -3,8 +3,8 @@ import { expectJsonCase, findByPlatform } from "../helpers/api-assertions";
 describe("Test For Profile Web2 API", () => {
   const cases = [
     {
-      name: "sujiyan.eth",
-      path: "/profile/web2/sujiyan.eth",
+      name: "sujiyan.base.eth",
+      path: "/profile/web2/sujiyan.base.eth",
       assertJson: (json) => {
         expect(json.some((x) => x.platform === "instagram")).toBe(true);
         expect(json.some((x) => x.platform === "reddit")).toBe(true);
