@@ -4,7 +4,7 @@ import { GET as universalProfile } from "@/app/api/profile/[handle]/route";
 import { GET as ensProfile } from "@/app/api/profile/ens/[handle]/route";
 import { GET as search } from "@/app/api/search/route";
 import { GET as availability } from "@/app/api/search/availability/[handle]/route";
-import { GET as socialGraph } from "@/app/api/socialgraph/[handle]/route";
+import { GET as socialGraph } from "@/app/api/social/[handle]/route";
 import { GET as wallet } from "@/app/api/wallet/[handle]/route";
 import { GET as domain } from "@/app/api/domain/[handle]/route";
 import { GET as credential } from "@/app/api/credential/[handle]/route";
