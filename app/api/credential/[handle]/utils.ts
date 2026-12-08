@@ -12,7 +12,10 @@ import type {
   CredentialVertex,
 } from "@/utils/types";
 import { errorHandle, respondJson } from "@/utils/utils";
-import { CREDENTIAL_INFO } from "@/utils/credential";
+import {
+  CREDENTIAL_INFO,
+  RISKY_CREDENTIAL_SOURCES,
+} from "@/utils/credential";
 import { isSameAddress } from "web3bio-profile-kit/utils";
 
 type CredentialCategory = keyof CredentialResponse;
@@ -42,6 +45,21 @@ const buildErrorResponse = (
       code === 404 ? ErrorMessages.NOT_FOUND : ErrorMessages.NETWORK_ERROR,
   });
 
+const resolveRiskySource = (
+  item: Pick<CredentialRecord, "dataSource" | "type" | "value">,
+): CredentialSource | undefined => {
+  const candidate =
+    item.value === "true"
+      ? item.dataSource
+      : item.type === "category" && item.dataSource?.trim()
+        ? item.value
+        : undefined;
+  const normalized = candidate?.trim().toLowerCase();
+  return normalized && RISKY_CREDENTIAL_SOURCES.has(normalized)
+    ? (normalized as CredentialSource)
+    : undefined;
+};
+
 export const evaluateCategory = (
   category: CredentialCategory,
   item: CredentialRecord,
@@ -54,10 +72,7 @@ export const evaluateCategory = (
           Number(item.value) >= 20)
       );
     case "isRisky":
-      return (
-        !!CREDENTIAL_INFO[item.dataSource as CredentialSource] &&
-        item.value === "true"
-      );
+      return !!resolveRiskySource(item);
     case "isSpam":
       return (
         item.dataSource === CredentialSource.farcasterSpam &&
@@ -83,8 +98,11 @@ export const processCredentials = (
         return groups;
       }
 
-      const source = credential.dataSource as CredentialSource | undefined;
-      const metadata = source ? CREDENTIAL_INFO[source] : undefined;
+      const metadataKey =
+        category === "isRisky"
+          ? resolveRiskySource(credential)
+          : (credential.dataSource as CredentialSource | undefined);
+      const metadata = metadataKey ? CREDENTIAL_INFO[metadataKey] : undefined;
       const {
         label = "",
         description = "",
