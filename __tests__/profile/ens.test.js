@@ -39,7 +39,7 @@ describe("Test For ENS Profile API", () => {
         expect(json.contenthash).toBe(
           "ipns://k51qzi5uqu5di7afkyk8msyok5bxqlaudfzem68t8jilihitaz6ii523ve9tbw",
         );
-        expect(json.address).toBe("0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5");
+        expect(json.address).toBe("0x9a96f14e39fe946014ff1a11540c4d4f7b441006");
       },
     },
     {

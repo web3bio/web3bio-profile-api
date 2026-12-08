@@ -94,3 +94,9 @@ export const CREDENTIAL_INFO: Readonly<
       "This profile may exhibit spam-like behavior. Data source: Farcaster.",
   },
 };
+
+export const RISKY_CREDENTIAL_SOURCES: ReadonlySet<string> = new Set([
+  CredentialSource.dmca,
+  CredentialSource.hacked,
+  CredentialSource.hacker,
+]);

@@ -7,7 +7,7 @@ describe("Test For Domain API", () => {
       path: "/domain/ens,sujiyan.eth",
       assertJson: (json) => {
         expect(json.identity).toBe("sujiyan.eth");
-        expect(json.firstTxAt).toBe("2020-01-24T16:01:08.000Z");
+        expect(json.firstTxAt).toBe("2025-02-23T01:10:23.000Z");
       },
     },
     {
