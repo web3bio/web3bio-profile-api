@@ -205,6 +205,45 @@ describe("Test For Universal Profile API", () => {
         expect(farcasterItem.links.farcaster.handle).toBe("jango.eth");
       },
     },
+    {
+      name: "limo.eth non-primary resolves same-address primary ens",
+      path: "/profile/limo.eth",
+      assertJson: (json) => {
+        expect(json[0].identity).toBe("limo.eth");
+        expect(json[0].address).toBe(
+          "0xb352bb4e2a4f27683435f153a259f1b207218b1b",
+        );
+        expect(
+          json.some(
+            (x) => x.platform === "ens" && x.identity === "ethdotlimo.eth",
+          ),
+        ).toBe(true);
+      },
+    },
+    {
+      name: "pedrovilela.eth cross-chain ens and sns",
+      path: "/profile/pedrovilela.eth",
+      assertJson: (json) => {
+        expect(json[0].identity).toBe("pedrovilela.eth");
+        expect(findByPlatform(json, "ens")?.createdAt).toBe(
+          "2021-05-01T10:50:30.000Z",
+        );
+        expect(findByPlatform(json, "basenames")?.identity).toBe(
+          "pedrovilela.base.eth",
+        );
+        expect(findByPlatform(json, "sns")?.identity).toBe("pedrovilela.sns");
+      },
+    },
+    {
+      name: "khori.eth includes primary DNS ENS khori.io",
+      path: "/profile/khori.eth",
+      assertJson: (json) => {
+        expect(json[0].identity).toBe("khori.eth");
+        expect(
+          json.some((x) => x.platform === "ens" && x.identity === "khori.io"),
+        ).toBe(true);
+      },
+    },
   ];
 
   it.each(cases)("$name", async ({ path, expectedStatus, assertJson }) => {

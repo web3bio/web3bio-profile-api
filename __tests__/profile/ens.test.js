@@ -100,6 +100,45 @@ describe("Test For ENS Profile API", () => {
         expect(json.address).toBe("0x6856bd704089ee2ca0e5fb680716f1501c665095");
       },
     },
+    {
+      name: "🐈‍⬛.eth",
+      path: `/profile/ens/${encodeURIComponent("🐈‍⬛.eth")}`,
+      assertJson: (json) => {
+        expect(json.identity).toBe("🐈‍⬛.eth");
+        expect(json.address).toBe("0xe620e5fe9e6201a10bb4217aff6e37b5bd00e0a0");
+        expect(json.createdAt).toBe("2021-04-15T16:57:54.000Z");
+      },
+    },
+    {
+      name: "0.coa.eth zero-padded address subdomain",
+      path: "/profile/ens/0.coa.eth",
+      assertJson: (json) => {
+        expect(json.identity).toBe("0.coa.eth");
+        expect(json.address).toBe("0x000066b5a8e1e35b7e2f64e24715829647f80000");
+        expect(json.createdAt).toBe("2022-12-16T19:20:23.000Z");
+      },
+    },
+    {
+      name: "josh.box DNS-imported ENS",
+      path: "/profile/ens/josh.box",
+      assertJson: (json) => {
+        expect(json.identity).toBe("josh.box");
+        expect(json.address).toBe("0x682a689a89db38a8f51ce58ca7ee0705d1edc523");
+        expect(json.createdAt).toBe("2023-10-24T18:56:13.000Z");
+        expect(json.links.twitter).toBeTruthy();
+      },
+    },
+    {
+      name: "justghadi.yodl.eth offchain subname",
+      path: "/profile/ens/justghadi.yodl.eth",
+      assertJson: (json) => {
+        expect(json.identity).toBe("justghadi.yodl.eth");
+        expect(json.address).toBe("0xcb84b2a0fba2449a6837a8bc3c2173222df41785");
+        expect(json.contenthash).toBe(
+          "ipfs://bafkreicl245kyt5ervg5t6fwaif6jiev3camwtf3busnape37xhilxna3e",
+        );
+      },
+    },
   ];
 
   it.each(cases)("$name", async ({ path, expectedStatus, assertJson }) => {
