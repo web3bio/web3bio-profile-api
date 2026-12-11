@@ -39,6 +39,17 @@ describe("Test For Domain API", () => {
         expect(json.domains.some((x) => x.identity === "danny.box")).toBeTruthy();
       },
     },
+    {
+      name: "ens,aussie.eth",
+      path: "/domain/ens,aussie.eth",
+      assertJson: (json) => {
+        expect(json.identity).toBe("aussie.eth");
+        expect(json.resolvedAddress).toBe(
+          "0xc28de09ad1a20737b92834943558ddfcc88d020d",
+        );
+        expect(json.createdAt).toBe("2019-10-19T18:31:58.000Z");
+      },
+    },
   ];
 
   it.each(cases)("$name", async ({ path, expectedStatus, assertJson }) => {
