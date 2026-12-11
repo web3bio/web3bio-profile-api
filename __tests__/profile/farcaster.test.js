@@ -12,8 +12,8 @@ describe("Test For Farcaster Profile API", () => {
       },
     },
     {
-      name: "0xc648dbbe0a20f850ff5ef2aa73ffb5a149befca2",
-      path: "/profile/farcaster/0xc648dbbe0a20f850ff5ef2aa73ffb5a149befca2",
+      name: "0xde0c0ac846a80e52a7825ed4b304ef3283a36b1a",
+      path: "/profile/farcaster/0xde0c0ac846a80e52a7825ed4b304ef3283a36b1a",
       assertJson: (json) => {
         expect(json.identity).toBe("suji");
         expect(json.address).toBeTruthy();

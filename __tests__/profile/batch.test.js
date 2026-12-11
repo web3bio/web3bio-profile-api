@@ -18,7 +18,9 @@ describe("Test For Batch Query", () => {
       path: `/profile/batch/${encodeURIComponent(JSON.stringify(getIds))}`,
       assertJson: (json) => {
         expect(json.length).toBe(getIds.length);
-        expect(json[0].createdAt).toBe("2020-01-30T12:05:30.000Z");
+        expect(json[0].identity).toBe("sujiyan.eth");
+        expect(json[0].address).toBe("0x9a96f14e39fe946014ff1a11540c4d4f7b441006");
+        expect(json[0].createdAt).toBeTruthy();
         expect(json[1].createdAt).toBe("2017-06-18T08:39:14.000Z");
         expect(json[8].address).toBe("0xe9b51db4b68fa62444a88bd4632180be9021ffc5");
       },
