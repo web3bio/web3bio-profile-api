@@ -244,6 +244,19 @@ describe("Test For Universal Profile API", () => {
         ).toBe(true);
       },
     },
+    {
+      name: "web3bio.lens hides generated ff and ff1 lens handles",
+      path: "/profile/web3bio.lens",
+      assertJson: (json) => {
+        expect(json[0].identity).toBe("web3bio.lens");
+        expect(json.some((x) => x.identity === "ff-1315716245.lens")).toBe(
+          false,
+        );
+        expect(json.some((x) => x.identity === "ff1-1315716245.lens")).toBe(
+          false,
+        );
+      },
+    },
   ];
 
   it.each(cases)("$name", async ({ path, expectedStatus, assertJson }) => {
