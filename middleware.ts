@@ -1,13 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { hasApiKey, isTrustedOrigin, requiresProfileNsApiKey } from "@/utils/auth";
 import { extractClientIp } from "@/utils/ip";
 
 export const config = {
   matcher: [
     "/(avatar|domain|ns|profile|credential|badge|search|social|wallet|partner)/:path*",
+    "/api/(ns|profile)/:path*",
   ],
 };
-
-const GENERAL_KEY = process.env.GENERAL_IDENTITY_GRAPH_API_KEY || "";
 
 export function middleware(req: NextRequest) {
   const url = req.nextUrl.clone();
@@ -24,13 +24,31 @@ export function middleware(req: NextRequest) {
         url.pathname.slice(0, separator + 1) + encodeURIComponent(normalized);
     }
   } catch {}
+
+  const headers = req.headers;
+  const requiresKey = requiresProfileNsApiKey(url.pathname);
+  const trustedOrigin = isTrustedOrigin(req);
+  const hasKey = hasApiKey(headers);
+
+  if (req.method !== "OPTIONS" && requiresKey && !hasKey && !trustedOrigin) {
+    return NextResponse.json(
+      { error: "Unauthorized", message: "API key required" },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
+    );
+  }
+
   const shouldRewrite = url.href !== req.nextUrl.href;
   const clientIp = extractClientIp(req);
-  const headers = req.headers;
   const shouldSetClientIp =
     clientIp !== "unknown" && headers.get("x-client-ip") !== clientIp;
-  const shouldSetApiKey = GENERAL_KEY !== "" &&
-    (url.pathname.startsWith("/social/") || !headers.has("x-api-key"));
+  const generalKey = process.env.GENERAL_IDENTITY_GRAPH_API_KEY || "";
+  const rawApiKey = headers.get("x-api-key")?.trim() || "";
+  const isSocialPath =
+    url.pathname.startsWith("/social/") ||
+    url.pathname.startsWith("/api/social/");
+  const shouldSetApiKey =
+    generalKey !== "" &&
+    (isSocialPath || (!rawApiKey && (!requiresKey || trustedOrigin)));
 
   if (!(shouldSetClientIp || shouldSetApiKey || shouldRewrite)) {
     return NextResponse.next();
@@ -41,7 +59,7 @@ export function middleware(req: NextRequest) {
     userHeaders.set("x-client-ip", clientIp);
   }
   if (shouldSetApiKey) {
-    userHeaders.set("x-api-key", GENERAL_KEY);
+    userHeaders.set("x-api-key", generalKey);
   }
 
   if (shouldRewrite) {

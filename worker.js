@@ -1,5 +1,12 @@
 import { jwtVerify } from "jose";
 import openNextHandler from "./.open-next/worker.js";
+import {
+  getBearerToken,
+  hasApiKey,
+  isTrustedOrigin,
+  requiresProfileNsApiKey,
+  stripOptionalApiPrefix,
+} from "./utils/auth";
 import { withLogging } from "./utils/logger";
 import { extractClientIp } from "./utils/ip";
 import { workerCacheKey } from "./utils/cloudflare-cache";
@@ -18,7 +25,6 @@ const CACHEABLE_API_PATHS = new Set([
   "/refresh",
 ]);
 
-const TRUSTED_HOST = "web3.bio";
 const DEFAULT_SWR = 86400; // 24h
 const MIN_ROLE_RESTRICTED = 6;
 const PATH_MIN_ROLE = {
@@ -40,26 +46,6 @@ function isCacheableApiPath(pathname) {
   return CACHEABLE_API_PATHS.has(topLevelPath);
 }
 
-function isHostTrusted(host) {
-  if (!host) return false;
-  return host === TRUSTED_HOST || host.endsWith(`.${TRUSTED_HOST}`);
-}
-
-function isTrustedOrigin(request) {
-  const origin = request.headers.get("origin");
-  const referer = request.headers.get("referer");
-
-  if (!origin && !referer) return false;
-
-  try {
-    const originHost = origin ? new URL(origin).host : null;
-    const refererHost = referer ? new URL(referer).host : null;
-    return isHostTrusted(originHost) || isHostTrusted(refererHost);
-  } catch {
-    return false;
-  }
-}
-
 async function verifyAuth(token, env) {
   try {
     const { payload } = await jwtVerify(
@@ -72,10 +58,6 @@ async function verifyAuth(token, env) {
   }
 }
 
-function getBearerToken(value) {
-  return value?.startsWith("Bearer ") ? value.slice(7) : value || "";
-}
-
 function jsonResponse(status, payload, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -85,6 +67,14 @@ function jsonResponse(status, payload, extraHeaders = {}) {
       ...extraHeaders,
     },
   });
+}
+
+function unauthorized(message) {
+  return jsonResponse(
+    401,
+    { error: "Unauthorized", message },
+    { "Cache-Control": "no-store" },
+  );
 }
 
 function forbidden(message) {
@@ -164,11 +154,12 @@ function getTTL(pathname) {
 }
 
 function getRequiredRole(pathname) {
-  if (/^\/profile\/web2\/[^/]+$/.test(pathname)) {
+  const normalized = stripOptionalApiPrefix(pathname).replace(/\/+$/, "");
+  if (/^\/profile\/web2\/[^/]+$/i.test(normalized)) {
     return MIN_ROLE_RESTRICTED;
   }
   for (const [path, minRole] of Object.entries(PATH_MIN_ROLE)) {
-    if (pathname.startsWith(path)) return minRole;
+    if (normalized.startsWith(path)) return minRole;
   }
   return null;
 }
@@ -202,9 +193,11 @@ const handler = {
     const pathname = url.pathname;
     const fullPath = pathname + url.search;
     const trustedOrigin = isTrustedOrigin(request);
+    const cacheablePath = isCacheableApiPath(pathname);
+    const requiresKey = requiresProfileNsApiKey(pathname);
 
-    // Bypass caching for non-cacheable paths
-    if (!isCacheableApiPath(pathname)) {
+    // Bypass caching for non-cacheable paths that do not require API key checks
+    if (!cacheablePath && !requiresKey) {
       return openNextHandler.fetch(requestWithClientIp, env, ctx);
     }
 
@@ -216,7 +209,14 @@ const handler = {
       });
     }
 
-    const userToken = request.headers.get("x-api-key");
+    const rawUserToken = request.headers.get("x-api-key")?.trim() || "";
+    const hasKey = hasApiKey(request.headers);
+
+    if (requiresKey && !trustedOrigin && !hasKey) {
+      return unauthorized("API key required");
+    }
+
+    const userToken = rawUserToken || null;
     const requiredRole = getRequiredRole(pathname);
     const verifiedToken = userToken ? await verifyApiToken(userToken, env) : null;
 
@@ -230,7 +230,9 @@ const handler = {
       }
     } else if (requiredRole !== null && !trustedOrigin) {
       if (!userToken) {
-        return forbidden("API key required");
+        return requiresKey
+          ? unauthorized("API key required")
+          : forbidden("API key required");
       }
       const role = Number(verifiedToken?.role);
       if (!Number.isFinite(role) || role <= requiredRole) {
@@ -254,7 +256,11 @@ const handler = {
       }
     }
 
-    if (isRefreshPath(pathname) || !["GET", "HEAD"].includes(request.method)) {
+    if (
+      !cacheablePath ||
+      isRefreshPath(pathname) ||
+      !["GET", "HEAD"].includes(request.method)
+    ) {
       return responseWithNoStore(
         await openNextHandler.fetch(requestWithClientIp, env, ctx),
       );

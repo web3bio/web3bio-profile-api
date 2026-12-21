@@ -173,8 +173,24 @@ describe("Worker response caching", () => {
     expect(cache.match).not.toHaveBeenCalled();
     expect(openNextHandler.fetch).not.toHaveBeenCalled();
     const denied = await request("/profile/web2/alice.eth");
-    expect(denied.status).toBe(403);
+    expect(denied.status).toBe(401);
     expect(denied.headers.get("access-control-allow-origin")).toBe("*");
+    expect(await denied.json()).toEqual({
+      error: "Unauthorized",
+      message: "API key required",
+    });
+    jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
+    const lowRole = await request("/profile/web2/alice.eth", {
+      headers: { "x-api-key": "valid-low-role" },
+    });
+    expect(lowRole.status).toBe(403);
+    jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
+    const lowRoleTrailingSlash = await request("/profile/web2/alice.eth/", {
+      headers: { "x-api-key": "valid-low-role" },
+    });
+    expect(lowRoleTrailingSlash.status).toBe(403);
+    const apiAliasMissingKey = await request("/api/profile/twitter,suji_yan");
+    expect(apiAliasMissingKey.status).toBe(401);
   });
 
   it("returns readable rate-limit errors and a retry delay for AI clients", async () => {
@@ -202,6 +218,43 @@ describe("Worker response caching", () => {
     expect(response.status).toBe(403);
     expect(cache.match).toHaveBeenCalledTimes(1);
     expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "/profile/twitter,suji_yan",
+    "/ns/dwr.twitter",
+    "/profile/unstoppabledomains/brad.crypto",
+    "/ns/unstoppabledomains/brad.crypto",
+    "/profile/batch/%5B%22ens%2Calice.eth%22%5D",
+    "/ns/batch/%5B%22ens%2Calice.eth%22%5D",
+    "/ns/batch/universal/%5B%22ens%2Calice.eth%22%5D",
+  ])("requires x-api-key (401) ahead of cache and rate limits for %s unless trustedOrigin", async (path) => {
+    const authed = await request(path, { headers: { "x-api-key": "valid" } });
+    expect(authed.status).toBe(200);
+
+    const missingKey = await request(path);
+    expect(missingKey.status).toBe(401);
+    expect(missingKey.headers.get("cache-control")).toBe("no-store");
+    expect(missingKey.headers.get("access-control-allow-origin")).toBe("*");
+    expect(await missingKey.json()).toEqual({
+      error: "Unauthorized",
+      message: "API key required",
+    });
+    expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
+    expect(cache.match).toHaveBeenCalledTimes(1);
+    expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
+
+    const trusted = await request(path, {
+      headers: { referer: "https://web3.bio/suji_yan" },
+    });
+    expect(trusted.status).toBe(200);
+    expect(trusted.headers.get("x-cache-hit")).toBe("HIT");
+
+    jwtVerify.mockRejectedValueOnce(new Error("invalid"));
+    const invalidKey = await request(path, {
+      headers: { "x-api-key": "invalid" },
+    });
+    expect(invalidKey.status).toBe(403);
   });
 
   it("still rejects invalid tokens and rate-limited requests on cache hits", async () => {
