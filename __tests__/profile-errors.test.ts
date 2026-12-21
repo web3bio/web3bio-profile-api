@@ -94,24 +94,81 @@ describe("Shared Identity Graph response errors", () => {
   afterEach(() => jest.restoreAllMocks());
 
   it.each([
-    ["/profile", universalProfile], ["/ns", universalNs],
-  ] as const)("%s returns the wallet when its only associated Lens profile is hidden", async (path, get) => {
-    const address = "0xe86ede9e1887ffa9e91a43f0c33b55e423e43939";
-    const wallet = { platform: "ethereum", identity: address, address };
-    const lens = { platform: "lens", identity: "ff-1350655610.lens", address };
-    const linkedLens = { ...lens, isPrimary: true, resolvedAddress: [{ address }], profile: lens };
-    const identity = {
-      ...wallet, isPrimary: false, profile: wallet,
-      identityGraph: { vertices: [linkedLens], edges: [] },
-    };
-    jest.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: { identity } }));
+    ["/profile", "ff-1350655610.lens", universalProfile],
+    ["/profile", "ff1-1315716245.lens", universalProfile],
+    ["/ns", "ff-1350655610.lens", universalNs],
+    ["/ns", "ff1-1315716245.lens", universalNs],
+  ] as const)(
+    "%s hides %s and returns the wallet when it is the only associated Lens profile",
+    async (path, lensIdentity, get) => {
+      const address = "0xe86ede9e1887ffa9e91a43f0c33b55e423e43939";
+      const wallet = { platform: "ethereum", identity: address, address };
+      const lens = { platform: "lens", identity: lensIdentity, address };
+      const linkedLens = { ...lens, isPrimary: true, resolvedAddress: [{ address }], profile: lens };
+      const identity = {
+        ...wallet, isPrimary: false, profile: wallet,
+        identityGraph: { vertices: [linkedLens], edges: [] },
+      };
+      jest.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ data: { identity } }));
 
-    const response = await get(new NextRequest(`https://api.web3.bio${path}/${address}`), {
-      params: Promise.resolve({ handle: address }),
-    });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject([wallet]);
-  });
+      const response = await get(new NextRequest(`https://api.web3.bio${path}/${address}`), {
+        params: Promise.resolve({ handle: address }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject([wallet]);
+    },
+  );
+
+  it.each([
+    [
+      "web3bio.lens",
+      ["web3bio.lens", "web3.bio"],
+      [{ source: "lens,web3bio.lens", target: "ens,web3.bio" }],
+    ],
+    [
+      "ff1-1315716245.lens",
+      ["ff1-1315716245.lens", "web3bio.lens", "web3.bio"],
+      [
+        { source: "lens,web3bio.lens", target: "lens,ff1-1315716245.lens" },
+        { source: "lens,web3bio.lens", target: "ens,web3.bio" },
+      ],
+    ],
+  ] as const)(
+    "/search for %s only filters generated ff1- vertices when not the direct target",
+    async (queryIdentity, expectedIdentities, expectedEdges) => {
+      const primary = { platform: "lens", identity: "web3bio.lens" };
+      const generated = { platform: "lens", identity: "ff1-1315716245.lens" };
+      const ens = { platform: "ens", identity: "web3.bio" };
+      const edges = [
+        { source: "lens,web3bio.lens", target: "lens,ff1-1315716245.lens" },
+        { source: "lens,web3bio.lens", target: "ens,web3.bio" },
+      ];
+      const root = queryIdentity === generated.identity ? generated : primary;
+      const vertices = queryIdentity === generated.identity
+        ? [generated, primary, ens]
+        : [primary, generated, ens];
+      jest.spyOn(globalThis, "fetch").mockResolvedValue(
+        Response.json({
+          data: {
+            identity: {
+              ...root,
+              identityGraph: { vertices, edges },
+            },
+          },
+        }),
+      );
+
+      const response = await search(
+        new NextRequest(`https://api.web3.bio/search?platform=lens&identity=${queryIdentity}`),
+      );
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.data.identity.identityGraph.vertices.map((v: { identity: string }) => v.identity)).toEqual(
+        expectedIdentities,
+      );
+      expect(body.data.identity.identityGraph.edges).toEqual(expectedEdges);
+    },
+  );
 
   it.each([
     ["/search?platform=ens&identity=pugson.eth", search],

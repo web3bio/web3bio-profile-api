@@ -3,17 +3,16 @@ import { expectJsonCase, findByPlatform } from "../helpers/api-assertions";
 describe("Test For Universal Profile API", () => {
   const cases = [
     {
-      name: "0x7cb... profile identity",
-      path: "/profile/0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+      name: "0x9a9... profile identity",
+      path: "/profile/0x9a96f14e39fe946014ff1a11540c4d4f7b441006",
       assertJson: (json) => {
         expect(json[0].address).toBe(
-          "0x7cbba07e31dc7b12bb69a1209c5b11a8ac50acf5",
+          "0x9a96f14e39fe946014ff1a11540c4d4f7b441006",
         );
-        expect(json[0].displayName).toBe("sujiyan.eth");
+        expect(json[0].identity).toBe("sujiyan.lens");
         expect(json.some((x) => x.identity === "ff-2296550846.lens")).toBe(
           false,
         );
-        expect(json[2].platform).toBe("basenames");
       },
     },
     {
@@ -51,14 +50,19 @@ describe("Test For Universal Profile API", () => {
       },
     },
     {
-      name: "sujiyan.eth cross-platform coherence",
-      path: "/profile/sujiyan.eth",
+      name: "sujiyan.lens cross-platform coherence",
+      path: "/profile/sujiyan.lens",
       assertJson: (json) => {
-        expect(findByPlatform(json, "lens")?.address).toBeTruthy();
-        expect(findByPlatform(json, "ens")?.address).toBeTruthy();
+        expect(findByPlatform(json, "lens")?.address).toBe(
+          "0x9a96f14e39fe946014ff1a11540c4d4f7b441006",
+        );
+        expect(findByPlatform(json, "basenames")?.address).toBeTruthy();
         expect(
           findByPlatform(json, "farcaster")?.social?.follower,
         ).toBeTruthy();
+        expect(json.some((x) => x.identity === "ff-2296550846.lens")).toBe(
+          false,
+        );
       },
     },
     {
@@ -161,11 +165,11 @@ describe("Test For Universal Profile API", () => {
       },
     },
     {
-      name: "twitter,suji_yan resolves ens",
+      name: "twitter,suji_yan resolves basenames",
       path: "/profile/twitter,suji_yan",
       assertJson: (json) => {
-        expect(json[0].platform).toBe("ens");
-        expect(json[0].identity).toBe("sujiyan.eth");
+        expect(json[0].platform).toBe("basenames");
+        expect(json[0].identity).toBe("sujiyan.base.eth");
       },
     },
     {
@@ -199,6 +203,58 @@ describe("Test For Universal Profile API", () => {
       assertJson: (json) => {
         const farcasterItem = findByPlatform(json, "farcaster");
         expect(farcasterItem.links.farcaster.handle).toBe("jango.eth");
+      },
+    },
+    {
+      name: "limo.eth non-primary resolves same-address primary ens",
+      path: "/profile/limo.eth",
+      assertJson: (json) => {
+        expect(json[0].identity).toBe("limo.eth");
+        expect(json[0].address).toBe(
+          "0xb352bb4e2a4f27683435f153a259f1b207218b1b",
+        );
+        expect(
+          json.some(
+            (x) => x.platform === "ens" && x.identity === "ethdotlimo.eth",
+          ),
+        ).toBe(true);
+      },
+    },
+    {
+      name: "pedrovilela.eth cross-chain ens and sns",
+      path: "/profile/pedrovilela.eth",
+      assertJson: (json) => {
+        expect(json[0].identity).toBe("pedrovilela.eth");
+        expect(findByPlatform(json, "ens")?.createdAt).toBe(
+          "2021-05-01T10:50:30.000Z",
+        );
+        expect(findByPlatform(json, "basenames")?.identity).toBe(
+          "pedrovilela.base.eth",
+        );
+        expect(findByPlatform(json, "sns")?.identity).toBe("pedrovilela.sns");
+      },
+    },
+    {
+      name: "khori.eth includes primary DNS ENS khori.io",
+      path: "/profile/khori.eth",
+      assertJson: (json) => {
+        expect(json[0].identity).toBe("khori.eth");
+        expect(
+          json.some((x) => x.platform === "ens" && x.identity === "khori.io"),
+        ).toBe(true);
+      },
+    },
+    {
+      name: "web3bio.lens hides generated ff and ff1 lens handles",
+      path: "/profile/web3bio.lens",
+      assertJson: (json) => {
+        expect(json[0].identity).toBe("web3bio.lens");
+        expect(json.some((x) => x.identity === "ff-1315716245.lens")).toBe(
+          false,
+        );
+        expect(json.some((x) => x.identity === "ff1-1315716245.lens")).toBe(
+          false,
+        );
       },
     },
   ];

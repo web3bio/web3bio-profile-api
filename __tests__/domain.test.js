@@ -7,7 +7,7 @@ describe("Test For Domain API", () => {
       path: "/domain/ens,sujiyan.eth",
       assertJson: (json) => {
         expect(json.identity).toBe("sujiyan.eth");
-        expect(json.firstTxAt).toBe("2020-01-24T16:01:08.000Z");
+        expect(json.firstTxAt).toBe("2025-02-23T01:10:23.000Z");
       },
     },
     {
@@ -37,6 +37,17 @@ describe("Test For Domain API", () => {
       path: "/domain/0xc28de09ad1a20737b92834943558ddfcc88d020d",
       assertJson: (json) => {
         expect(json.domains.some((x) => x.identity === "danny.box")).toBeTruthy();
+      },
+    },
+    {
+      name: "ens,aussie.eth",
+      path: "/domain/ens,aussie.eth",
+      assertJson: (json) => {
+        expect(json.identity).toBe("aussie.eth");
+        expect(json.resolvedAddress).toBe(
+          "0xc28de09ad1a20737b92834943558ddfcc88d020d",
+        );
+        expect(json.createdAt).toBe("2019-10-19T18:31:58.000Z");
       },
     },
   ];

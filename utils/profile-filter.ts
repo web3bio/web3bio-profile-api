@@ -5,7 +5,7 @@ type IdentityReference = {
   platform?: Platform | null;
 };
 
-export const GENERATED_LENS_IDENTITY_REGEX = /^ff-\d{10}\.lens$/i;
+export const GENERATED_LENS_IDENTITY_REGEX = /^ff1?-\d{10}\.lens$/i;
 
 export const shouldFilterAssociatedLensProfile = (
   candidate: IdentityReference,
