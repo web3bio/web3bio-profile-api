@@ -233,6 +233,7 @@ describe("middleware x-api-key guard priority over default key fill", () => {
         new NextRequest(`https://api.web3.bio${path}`, { headers }),
       );
       expect(response.status).toBe(401);
+      expect(response.headers.get("access-control-allow-origin")).toBe("*");
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(response.headers.get("x-middleware-request-x-api-key")).toBeNull();
       expect(await response.json()).toEqual({

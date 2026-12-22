@@ -33,7 +33,13 @@ export function middleware(req: NextRequest) {
   if (req.method !== "OPTIONS" && requiresKey && !hasKey && !trustedOrigin) {
     return NextResponse.json(
       { error: "Unauthorized", message: "API key required" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
+      {
+        status: 401,
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-store",
+        },
+      },
     );
   }
 

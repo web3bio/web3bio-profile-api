@@ -189,6 +189,11 @@ describe("Worker response caching", () => {
       headers: { "x-api-key": "valid-low-role" },
     });
     expect(lowRoleTrailingSlash.status).toBe(403);
+    jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
+    const lowRoleDoubleSlash = await request("/profile/web2//alice.eth", {
+      headers: { "x-api-key": "valid-low-role" },
+    });
+    expect(lowRoleDoubleSlash.status).toBe(403);
     const apiAliasMissingKey = await request("/api/profile/twitter,suji_yan");
     expect(apiAliasMissingKey.status).toBe(401);
   });
@@ -231,6 +236,8 @@ describe("Worker response caching", () => {
   ])("requires x-api-key (401) ahead of cache and rate limits for %s unless trustedOrigin", async (path) => {
     const authed = await request(path, { headers: { "x-api-key": "valid" } });
     expect(authed.status).toBe(200);
+    expect(authed.headers.get("cache-control")).toMatch(/^private,/);
+    expect(authed.headers.get("cache-control")).not.toContain("s-maxage=");
 
     const missingKey = await request(path);
     expect(missingKey.status).toBe(401);
@@ -249,6 +256,8 @@ describe("Worker response caching", () => {
     });
     expect(trusted.status).toBe(200);
     expect(trusted.headers.get("x-cache-hit")).toBe("HIT");
+    expect(trusted.headers.get("cache-control")).toMatch(/^private,/);
+    expect(trusted.headers.get("cache-control")).not.toContain("s-maxage=");
 
     jwtVerify.mockRejectedValueOnce(new Error("invalid"));
     const invalidKey = await request(path, {

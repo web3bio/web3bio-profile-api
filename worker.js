@@ -106,11 +106,13 @@ function withClientIpHeader(request, clientIp) {
   return new Request(request, { headers });
 }
 
-function setCacheHeaders(response, ttl) {
+function setCacheHeaders(response, ttl, isRestricted = false) {
   if (ttl > 0) {
     response.headers.set(
       "Cache-Control",
-      `public, max-age=${ttl}, s-maxage=${ttl}, stale-while-revalidate=${DEFAULT_SWR}`,
+      isRestricted
+        ? `private, max-age=${ttl}, stale-while-revalidate=${DEFAULT_SWR}`
+        : `public, max-age=${ttl}, s-maxage=${ttl}, stale-while-revalidate=${DEFAULT_SWR}`,
     );
   }
   const vary = response.headers.get("Vary");
@@ -155,7 +157,7 @@ function getTTL(pathname) {
 
 function getRequiredRole(pathname) {
   const normalized = stripOptionalApiPrefix(pathname).replace(/\/+$/, "");
-  if (/^\/profile\/web2\/[^/]+$/i.test(normalized)) {
+  if (/^\/profile\/web2(?:\/|$)/i.test(normalized)) {
     return MIN_ROLE_RESTRICTED;
   }
   for (const [path, minRole] of Object.entries(PATH_MIN_ROLE)) {
@@ -164,10 +166,16 @@ function getRequiredRole(pathname) {
   return null;
 }
 
-function withCacheMetadata(response, cacheHit, fullPath, ttl) {
+function withCacheMetadata(
+  response,
+  cacheHit,
+  fullPath,
+  ttl,
+  isRestricted = false,
+) {
   response.headers.set("X-CACHE-HIT", cacheHit);
   response.headers.set("X-MATCH-PATH", fullPath);
-  setCacheHeaders(response, ttl);
+  setCacheHeaders(response, ttl, isRestricted);
   return response;
 }
 
@@ -230,9 +238,7 @@ const handler = {
       }
     } else if (requiredRole !== null && !trustedOrigin) {
       if (!userToken) {
-        return requiresKey
-          ? unauthorized("API key required")
-          : forbidden("API key required");
+        return forbidden("API key required");
       }
       const role = Number(verifiedToken?.role);
       if (!Number.isFinite(role) || role <= requiredRole) {
@@ -266,6 +272,7 @@ const handler = {
       );
     }
 
+    const isRestricted = requiresKey || requiredRole !== null;
     const cacheKey = workerCacheKey(url);
     let cached = null;
     try {
@@ -285,6 +292,7 @@ const handler = {
         "HIT",
         fullPath,
         getTTL(pathname),
+        isRestricted,
       );
     }
 
@@ -306,6 +314,9 @@ const handler = {
           .put(cacheKey, cacheResponse)
           .catch((err) => console.error("[Cache]", err)),
       );
+    }
+    if (isRestricted) {
+      setCacheHeaders(response, ttl, true);
     }
     return response;
   },
