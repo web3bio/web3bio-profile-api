@@ -1,6 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { jwtVerify } from "jose";
+import { NextRequest } from "next/server";
+import { GET as getQuota } from "@/app/api/quota/route";
+import { enforceSameOrigin } from "@/utils/billing/runtime";
+
+jest.mock("@opennextjs/cloudflare", () => ({ getCloudflareContext: jest.fn() }));
 
 interface SqliteStatementLike {
   columns(): unknown[];
@@ -38,6 +44,7 @@ import {
 import {
   hashCanonicalApiKey,
   mintApiKeyJwt,
+  parseCookie,
   signDashboardSession,
   verifyDashboardSession,
 } from "@/utils/billing/session";
@@ -117,6 +124,54 @@ describe("Billing D1 service & auth isolation", () => {
 
   afterEach(() => {
     sqlite.close();
+  });
+
+  it("defaults to native USDC on Base mainnet", () => {
+    expect(resolveBillingConfig({ BILLING_CHAIN_ID: "8453" }).usdcAddress).toBe(
+      "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    );
+  });
+
+  it("ignores malformed percent encoding in the session cookie", () => {
+    expect(parseCookie("other=x; session=%E0%A4%A", "session")).toBeNull();
+  });
+
+  it("accepts same-origin billing mutations, including forwarded hosts", () => {
+    const origin = "https://api.web3.bio";
+    enforceSameOrigin(new NextRequest(origin, { headers: { origin } }));
+    enforceSameOrigin(new NextRequest("http://localhost:3000", {
+      headers: { origin, "x-forwarded-host": "API.WEB3.BIO" },
+    }));
+  });
+
+  it.each<Record<string, string>>([
+    { origin: "https://other.example" },
+    { origin: "invalid" },
+    { origin: "https://api.web3.bio", "sec-fetch-site": "cross-site" },
+  ])("rejects cross-origin billing mutations with %j", (headers) => {
+    const req = new NextRequest("https://api.web3.bio", { headers });
+    expect(() => enforceSameOrigin(req)).toThrow(
+      expect.objectContaining({ status: 403, code: "CROSS_ORIGIN_FORBIDDEN" }),
+    );
+  });
+
+  it("returns the signed key’s balance from the dev quota route without charging it", async () => {
+    (getCloudflareContext as jest.Mock).mockResolvedValueOnce({
+      env: { QUOTA_DB: db, JWT_KEY: jwtKey },
+    });
+    const { token, keyHash } = await mintApiKeyJwt({ wallet: walletA, role: 6, jwtKey });
+    sqlite.prepare("INSERT INTO api_keys (key_hash, remaining) VALUES (?, 42)").run(keyHash);
+
+    const response = await getQuota(new NextRequest("http://localhost:3000/quota", {
+      headers: { "x-api-key": `Bearer ${token}` },
+    }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("X-Quota-Remaining")).toBe("42");
+    expect(await response.json()).toEqual({ remaining: 42 });
+    expect(
+      sqlite.prepare("SELECT remaining FROM api_keys WHERE key_hash = ?").get(keyHash),
+    ).toEqual({ remaining: 42 });
   });
 
   it("cryptographically isolates dashboard session cookies from API key JWT verification", async () => {
@@ -290,6 +345,56 @@ describe("Billing D1 service & auth isolation", () => {
     expect(dashboard.totalRemaining).toBe(400_000);
     expect(dashboard.payments).toHaveLength(2);
     expect(dashboard.payments[0].action).toBe("topup");
+  });
+
+  it("credits the active hash when a key rotates during top-up verification", async () => {
+    const confirmed = {
+      status: "confirmed" as const,
+      logIndex: 0,
+      amountRaw: "100000",
+      blockNumber: "300",
+      confirmations: 2,
+    };
+    const params = { db, config, wallet: walletA, planId: "plus" };
+    const created = await claimUsdcPayment({
+      ...params,
+      txHash: makeTxHash(3),
+      action: "create",
+      name: "Original",
+      verifyTransfer: async () => confirmed,
+    });
+    if (created.status !== "claimed" || created.action !== "create") {
+      throw new Error("Expected create");
+    }
+
+    const keyId = created.key.id;
+    let rotated!: Awaited<ReturnType<typeof rotateWalletKey>>;
+    const toppedUp = await claimUsdcPayment({
+      ...params,
+      txHash: makeTxHash(4),
+      action: "topup",
+      keyId,
+      verifyTransfer: async () => {
+        await renameWalletKey({ db, wallet: walletA, keyId, name: "Renamed" });
+        rotated = await rotateWalletKey({ db, config, wallet: walletA, keyId });
+        return confirmed;
+      },
+    });
+
+    expect(toppedUp).toMatchObject({
+      status: "claimed",
+      key: { keyHint: rotated.key.keyHint, remaining: 400_000 },
+      payment: { keyName: "Renamed" },
+    });
+    const balance = sqlite.prepare("SELECT remaining FROM api_keys WHERE key_hash = ?");
+    expect(balance.get(hashCanonicalApiKey(created.apiKey))).toEqual({ remaining: 0 });
+    const activeHash = hashCanonicalApiKey(rotated.apiKey);
+    expect(balance.get(activeHash)).toEqual({ remaining: 400_000 });
+    expect(
+      sqlite
+        .prepare("SELECT key_hash FROM billing_payments WHERE tx_hash = ?")
+        .get(makeTxHash(4)),
+    ).toEqual({ key_hash: activeHash });
   });
 
   it("returns confirming without writing D1 and rejects invalid transfers or locked plans", async () => {

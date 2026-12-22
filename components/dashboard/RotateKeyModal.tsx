@@ -6,7 +6,8 @@ import { formatCredits } from "@/utils/billing/plans";
 import type { WalletKeyRecord } from "@/utils/billing/service";
 
 interface RotateKeyModalProps {
-  targetKey: WalletKeyRecord | null;
+  targetKey: WalletKeyRecord;
+  isAuthenticated: boolean;
   apiBaseUrl: string;
   onClose: () => void;
   onRotated: (updated: WalletKeyRecord) => void;
@@ -14,26 +15,23 @@ interface RotateKeyModalProps {
 
 export default function RotateKeyModal({
   targetKey,
+  isAuthenticated,
   apiBaseUrl,
   onClose,
   onRotated,
 }: RotateKeyModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rotatedKey, setRotatedKey] = useState<WalletKeyRecord | null>(null);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [savedConfirmed, setSavedConfirmed] = useState(false);
   const [copiedField, setCopiedField] = useState<"key" | "curl" | null>(null);
 
   useEffect(() => {
-    setLoading(false);
-    setError(null);
-    setRevealedKey(null);
-    setSavedConfirmed(false);
-    setCopiedField(null);
-  }, [targetKey?.id]);
+    if (!isAuthenticated && !revealedKey) onClose();
+  }, [isAuthenticated, revealedKey, onClose]);
 
   useEffect(() => {
-    if (!targetKey) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !loading && !revealedKey) {
         onClose();
@@ -41,9 +39,9 @@ export default function RotateKeyModal({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [targetKey, loading, revealedKey, onClose]);
+  }, [loading, revealedKey, onClose]);
 
-  if (!targetKey) return null;
+  const displayedKey = rotatedKey ?? targetKey;
 
   const curlExample = revealedKey
     ? `curl -H "X-API-KEY: Bearer ${revealedKey}" ${apiBaseUrl}/quota`
@@ -60,7 +58,7 @@ export default function RotateKeyModal({
   }
 
   async function handleRotate() {
-    if (!targetKey || loading) return;
+    if (loading) return;
     setLoading(true);
     setError(null);
     try {
@@ -72,6 +70,7 @@ export default function RotateKeyModal({
       if (!res.ok) {
         throw new Error(data.error || "Failed to rotate API key.");
       }
+      setRotatedKey(data.key);
       setRevealedKey(data.apiKey);
       onRotated(data.key);
     } catch (err) {
@@ -105,7 +104,7 @@ export default function RotateKeyModal({
               {revealedKey ? "New API Key Issued" : "Rotate API Key"}
             </h2>
             <p className="dash-modal-subtitle">
-              {targetKey.name} ({targetKey.keyHint})
+              {displayedKey.name} ({displayedKey.keyHint})
             </p>
           </div>
           {!revealedKey && (
@@ -130,7 +129,7 @@ export default function RotateKeyModal({
                   <strong>Copy this replacement key now.</strong> It is only
                   shown once. Your previous key is now invalidated and all{" "}
                   <span className="dash-mono">
-                    {formatCredits(targetKey.remaining)}
+                    {formatCredits(displayedKey.remaining)}
                   </span>{" "}
                   credits have moved to this key.
                 </div>

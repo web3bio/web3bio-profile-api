@@ -51,6 +51,7 @@ export interface PublicBillingConfig {
   plans: readonly BillingPlan[];
 }
 
+const BASE_MAINNET_USDC_ADDRESS = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
 function normalizeAddress(value?: string | null): `0x${string}` | null {
@@ -88,7 +89,7 @@ export function resolveBillingConfig(
   const isTestnet = chainId !== 8453;
   const usdcAddress =
     normalizeAddress(String(read("BILLING_USDC_ADDRESS") || "")) ??
-    (DEFAULT_USDC_ADDRESS.toLowerCase() as `0x${string}`);
+    normalizeAddress(isTestnet ? DEFAULT_USDC_ADDRESS : BASE_MAINNET_USDC_ADDRESS)!;
   const treasuryAddress =
     normalizeAddress(String(read("BILLING_TREASURY_ADDRESS") || "")) ??
     normalizeAddress(

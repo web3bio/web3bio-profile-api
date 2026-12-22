@@ -3,16 +3,14 @@
 import {
   createContext,
   type ReactNode,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createAppKit, type AppKit } from "@reown/appkit/react";
-import { WagmiAdapter } from "@reown/appkit-adapter-wagmi";
-import { baseSepolia } from "@reown/appkit/networks";
+import dynamic from "next/dynamic";
+import { base, baseSepolia } from "viem/chains";
 import {
   createConfig,
   http,
@@ -21,7 +19,6 @@ import {
   useConnect,
   useDisconnect,
   WagmiProvider,
-  type Config,
   type Connector,
 } from "wagmi";
 import { AlertIcon, CloseIcon, ExternalLinkIcon, WalletIcon } from "./Icons";
@@ -31,7 +28,7 @@ interface WalletModalContextValue {
   openWalletModal: () => void;
 }
 
-const WalletModalContext = createContext<WalletModalContextValue>({
+export const WalletModalContext = createContext<WalletModalContextValue>({
   hasReownProjectId: false,
   openWalletModal: () => {},
 });
@@ -44,81 +41,19 @@ const REOWN_PROJECT_ID = (
   process.env.NEXT_PUBLIC_REOWN_PROJECT_ID || ""
 ).trim();
 
-let cachedConfig: Config | null = null;
-let cachedAppKit: AppKit | null = null;
+const ReownProvider = dynamic(() => import("./ReownProvider"), { ssr: false });
 
-function getClientWeb3Setup(): {
-  wagmiConfig: Config;
-  appKit: AppKit | null;
-  hasReownProjectId: boolean;
-} {
-  if (cachedConfig) {
-    return {
-      wagmiConfig: cachedConfig,
-      appKit: cachedAppKit,
-      hasReownProjectId: Boolean(REOWN_PROJECT_ID),
-    };
-  }
-
-  if (REOWN_PROJECT_ID) {
-    const adapter = new WagmiAdapter({
-      projectId: REOWN_PROJECT_ID,
-      networks: [baseSepolia],
-    });
-    const origin =
-      typeof window !== "undefined"
-        ? window.location.origin
-        : "https://api.web3.bio";
-    cachedAppKit = createAppKit({
-      adapters: [adapter],
-      networks: [baseSepolia],
-      defaultNetwork: baseSepolia,
-      projectId: REOWN_PROJECT_ID,
-      metadata: {
-        name: "Web3.bio Profile API",
-        description: "Self-serve API Key & Prepaid Quota Dashboard",
-        url: origin,
-        icons: [`${origin}/favicon.svg`],
-      },
-      features: {
-        analytics: false,
-        email: false,
-        socials: false,
-        swaps: false,
-        onramp: false,
-      },
-      themeMode: "light",
-      themeVariables: {
-        "--w3m-accent": "#121212",
-        "--w3m-font-family":
-          'Inter, -apple-system, system-ui, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-        "--w3m-border-radius-master": "2px",
+const injectedConfig = REOWN_PROJECT_ID
+  ? null
+  : createConfig({
+      chains: [baseSepolia, base],
+      multiInjectedProviderDiscovery: true,
+      connectors: [injected()],
+      transports: {
+        [baseSepolia.id]: http(),
+        [base.id]: http(),
       },
     });
-    cachedConfig = adapter.wagmiConfig;
-    return {
-      wagmiConfig: cachedConfig,
-      appKit: cachedAppKit,
-      hasReownProjectId: true,
-    };
-  }
-
-  // Fallback with EIP-6963 multi-wallet discovery so users can pick MetaMask,
-  // Rabby, Coinbase Wallet, etc. even before NEXT_PUBLIC_REOWN_PROJECT_ID is set.
-  cachedConfig = createConfig({
-    chains: [baseSepolia],
-    multiInjectedProviderDiscovery: true,
-    connectors: [injected()],
-    transports: {
-      [baseSepolia.id]: http("https://sepolia.base.org"),
-    },
-  });
-  return {
-    wagmiConfig: cachedConfig,
-    appKit: null,
-    hasReownProjectId: false,
-  };
-}
 
 function WalletPickerModal({
   open,
@@ -161,10 +96,10 @@ function WalletPickerModal({
     setError(null);
     setConnectingUid(connector.uid);
     try {
-      if (isConnected && activeConnector && activeConnector.uid !== connector.uid) {
+      if (isConnected) {
         await disconnectAsync();
       }
-      await connectAsync({ connector, chainId: baseSepolia.id });
+      await connectAsync({ connector });
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to connect wallet.";
@@ -198,7 +133,7 @@ function WalletPickerModal({
               Connect Wallet
             </h2>
             <p className="dash-modal-subtitle">
-              Choose a browser wallet on Base Sepolia
+              Choose a browser wallet
             </p>
           </div>
           <button
@@ -237,7 +172,7 @@ function WalletPickerModal({
                     type="button"
                     className={`dash-wallet-option ${isActive ? "is-active" : ""}`}
                     disabled={isPending}
-                    onClick={() => void handleSelect(connector)}
+                    onClick={isActive ? onClose : () => void handleSelect(connector)}
                   >
                     <span className="dash-wallet-option-left">
                       {connector.icon ? (
@@ -283,43 +218,6 @@ function WalletPickerModal({
   );
 }
 
-function WalletModalBridge({
-  appKit,
-  hasReownProjectId,
-  children,
-}: {
-  appKit: AppKit | null;
-  hasReownProjectId: boolean;
-  children: ReactNode;
-}) {
-  const [pickerOpen, setPickerOpen] = useState(false);
-
-  const openWalletModal = useCallback(() => {
-    if (appKit) {
-      void appKit.open();
-      return;
-    }
-    setPickerOpen(true);
-  }, [appKit]);
-
-  const value = useMemo(
-    () => ({ hasReownProjectId, openWalletModal }),
-    [hasReownProjectId, openWalletModal],
-  );
-
-  return (
-    <WalletModalContext.Provider value={value}>
-      {children}
-      {!appKit && (
-        <WalletPickerModal
-          open={pickerOpen}
-          onClose={() => setPickerOpen(false)}
-        />
-      )}
-    </WalletModalContext.Provider>
-  );
-}
-
 export default function Web3Provider({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
     () =>
@@ -332,18 +230,27 @@ export default function Web3Provider({ children }: { children: ReactNode }) {
         },
       }),
   );
-  const setup = useMemo(() => getClientWeb3Setup(), []);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const walletModal = useMemo(() => ({
+    hasReownProjectId: false,
+    openWalletModal: () => setPickerOpen(true),
+  }), []);
 
   return (
-    <WagmiProvider config={setup.wagmiConfig}>
-      <QueryClientProvider client={queryClient}>
-        <WalletModalBridge
-          appKit={setup.appKit}
-          hasReownProjectId={setup.hasReownProjectId}
-        >
-          {children}
-        </WalletModalBridge>
-      </QueryClientProvider>
-    </WagmiProvider>
+    <QueryClientProvider client={queryClient}>
+      {injectedConfig ? (
+        <WagmiProvider config={injectedConfig}>
+          <WalletModalContext.Provider value={walletModal}>
+            {children}
+            <WalletPickerModal
+              open={pickerOpen}
+              onClose={() => setPickerOpen(false)}
+            />
+          </WalletModalContext.Provider>
+        </WagmiProvider>
+      ) : (
+        <ReownProvider>{children}</ReownProvider>
+      )}
+    </QueryClientProvider>
   );
 }

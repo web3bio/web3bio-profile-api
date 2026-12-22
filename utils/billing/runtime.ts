@@ -73,6 +73,21 @@ export async function getBillingRuntime(): Promise<BillingRuntime> {
   };
 }
 
+export function enforceSameOrigin(req: NextRequest): void {
+  if (req.headers.get("sec-fetch-site")?.toLowerCase() !== "cross-site") {
+    const origin = req.headers.get("origin");
+    if (origin === null) return;
+    const host =
+      req.headers.get("x-forwarded-host") || req.headers.get("host") || req.nextUrl.host;
+    if (URL.parse(origin)?.host.toLowerCase() === host.toLowerCase()) return;
+  }
+  throw new BillingServiceError(
+    403,
+    "CROSS_ORIGIN_FORBIDDEN",
+    "Cross-origin billing mutation rejected.",
+  );
+}
+
 export async function enforceBillingRateLimit(
   req: NextRequest,
   rateLimit?: RateLimitBinding,

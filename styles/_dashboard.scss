@@ -135,6 +135,10 @@
   &.dash-dot-warning {
     background: $warning-color;
   }
+
+  &.dash-dot-success {
+    background: $success-color;
+  }
 }
 
 // Main content container
@@ -224,6 +228,7 @@
   gap: 0.4rem;
   flex: 1;
   max-width: 22rem;
+  margin-left: auto;
   min-width: 13rem;
 }
 
@@ -291,6 +296,15 @@
     background: #effaf1;
     border-color: #a9dfb1;
     color: #186a24;
+  }
+}
+
+.dash-pending-payment {
+  align-items: center;
+  flex-wrap: wrap;
+
+  > span {
+    margin-right: auto;
   }
 }
 
@@ -1274,6 +1288,11 @@
 @media screen and (max-width: $size-sm) {
   .dash-topbar-inner {
     padding: 0.6rem 0.85rem;
+    gap: 0.5rem;
+  }
+
+  .dash-topbar-actions {
+    display: contents;
   }
 
   .dash-main {

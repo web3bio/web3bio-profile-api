@@ -7,6 +7,7 @@ import {
   type Hex,
 } from "viem";
 import { base, baseSepolia } from "viem/chains";
+import { BillingServiceError } from "./service";
 
 const TRANSFER_EVENT = parseAbiItem(
   "event Transfer(address indexed from, address indexed to, uint256 value)",
@@ -90,31 +91,35 @@ export async function verifyUsdcTransferOnchain(
   const client = createBillingPublicClient(input.chainId, input.rpcUrl);
 
   let receipt;
+  let latestBlock;
   try {
     receipt = await client.getTransactionReceipt({ hash: input.txHash });
+    if (receipt.status !== "success") {
+      return {
+        status: "invalid",
+        reason: "Transaction failed or reverted onchain.",
+      };
+    }
+    latestBlock = await client.getBlockNumber();
   } catch (error) {
-    const name =
-      typeof error === "object" && error !== null && "name" in error
-        ? String((error as { name?: unknown }).name)
-        : "";
-    if (name === "TransactionReceiptNotFoundError") {
+    if (
+      error instanceof Error &&
+      (error.name === "TransactionReceiptNotFoundError" ||
+        error.name === "TransactionNotFoundError")
+    ) {
       return {
         status: "confirming",
         confirmations: 0,
         required: input.minConfirmations,
       };
     }
-    throw error;
+    throw new BillingServiceError(
+      503,
+      "RPC_UNAVAILABLE",
+      "Unable to reach the RPC node to verify this transaction. Retrying shortly.",
+    );
   }
 
-  if (receipt.status !== "success") {
-    return {
-      status: "invalid",
-      reason: "Transaction failed or reverted onchain.",
-    };
-  }
-
-  const latestBlock = await client.getBlockNumber();
   const confirmations =
     latestBlock >= receipt.blockNumber
       ? Number(latestBlock - receipt.blockNumber) + 1
@@ -184,7 +189,6 @@ export async function verifyUsdcTransferOnchain(
   }
   return {
     status: "invalid",
-    reason:
-      "No matching Base Sepolia USDC transfer to the treasury address was found in this transaction.",
+    reason: `No matching ${input.chainId === base.id ? "Base" : "Base Sepolia"} USDC transfer to the treasury address was found in this transaction.`,
   };
 }

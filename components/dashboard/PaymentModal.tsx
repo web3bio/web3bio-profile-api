@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { erc20Abi, formatUnits } from "viem";
 import {
   useAccount,
-  useChainId,
+  usePublicClient,
   useReadContract,
   useSwitchChain,
   useWriteContract,
@@ -12,7 +12,7 @@ import {
 import type { PublicBillingConfig } from "@/utils/billing/config";
 import {
   formatCredits,
-  getOpenBillingPlan,
+  formatUsdcRaw,
   USDC_DECIMALS,
 } from "@/utils/billing/plans";
 import type {
@@ -29,7 +29,19 @@ import {
 
 export type PaymentModalMode = "create" | "topup";
 
+export interface PendingTx {
+  txHash: `0x${string}`;
+  planId: string;
+  action: PaymentModalMode;
+  name?: string;
+  keyId?: string;
+}
+
 interface PaymentModalProps {
+  pendingTx?: PendingTx;
+  onPendingTxChange: (tx: PendingTx | null) => void;
+  onRefreshDashboard: () => void;
+  isAuthenticated: boolean;
   open: boolean;
   initialMode: PaymentModalMode;
   initialKeyId?: string | null;
@@ -76,6 +88,10 @@ async function waitWithHiddenPause(ms: number): Promise<void> {
 
 export default function PaymentModal({
   open,
+  pendingTx,
+  onPendingTxChange,
+  onRefreshDashboard,
+  isAuthenticated,
   initialMode,
   initialKeyId,
   config,
@@ -84,12 +100,12 @@ export default function PaymentModal({
   onClose,
   onSuccess,
 }: PaymentModalProps) {
-  const { address } = useAccount();
-  const activeChainId = useChainId();
+  const { address, chainId: activeChainId } = useAccount();
+  const publicClient = usePublicClient({ chainId: config.chainId });
   const { switchChainAsync, isPending: switchingChain } = useSwitchChain();
   const { writeContractAsync } = useWriteContract();
 
-  const plan = getOpenBillingPlan("plus");
+  const plan = config.plans.find((item) => item.id === "plus")!;
   const canCreate = keys.length < config.maxKeysPerWallet;
   const canTopUp = keys.length > 0;
 
@@ -97,20 +113,21 @@ export default function PaymentModal({
   const [keyName, setKeyName] = useState("");
   const [selectedKeyId, setSelectedKeyId] = useState("");
   const [stage, setStage] = useState<CheckoutStage>("idle");
-  const [txHash, setTxHash] = useState<`0x${string}` | null>(null);
+  const [transaction, setTransaction] = useState<PendingTx | null>(null);
+  const txHash = transaction?.txHash;
   const [confirmations, setConfirmations] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [completedSummary, setCompletedSummary] = useState<{
     keyName: string;
     remaining: number;
-    action: "create" | "topup";
   } | null>(null);
   const [savedConfirmed, setSavedConfirmed] = useState(false);
   const [copiedField, setCopiedField] = useState<
     "key" | "curl" | "treasury" | null
   >(null);
 
+  const wasOpenRef = useRef(false);
   const cancelledRef = useRef(false);
 
   const { data: rawBalance, refetch: refetchBalance } = useReadContract({
@@ -124,31 +141,123 @@ export default function PaymentModal({
     },
   });
 
+  const claimTransaction = useCallback(async (tx: PendingTx) => {
+    setStage("confirming");
+    setError(null);
+
+    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
+      if (cancelledRef.current) return;
+      try {
+        const res = await fetch("/api/billing/claim", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(tx),
+        });
+        if (res.status === 429 || res.status === 503) {
+          const seconds =
+            Number(res.headers.get("Retry-After")) || (res.status === 429 ? 5 : 4);
+          await waitWithHiddenPause(seconds * 1000);
+          continue;
+        }
+        const data = await res.json();
+        if (cancelledRef.current) return;
+
+        if (res.status === 202) {
+          setConfirmations(data.confirmations);
+          await waitWithHiddenPause(4000);
+          continue;
+        }
+        if (res.status === 409 && data.code === "TX_ALREADY_CLAIMED") {
+          onPendingTxChange(null);
+          setStage("completed");
+          onRefreshDashboard();
+          return;
+        }
+        if (
+          res.status === 400 &&
+          ["INVALID_TRANSFER", "INVALID_TX_HASH", "UNAVAILABLE_PLAN"].includes(data.code)
+        ) {
+          onPendingTxChange(null);
+        }
+
+        if (!res.ok) {
+          setStage("error");
+          setError(data.error || "Unable to verify payment transaction.");
+          return;
+        }
+
+        if (data.status === "claimed") {
+          onPendingTxChange(null);
+          setConfirmations(config.minConfirmations);
+          setStage("completed");
+          if (data.action === "create" && data.apiKey) {
+            setRevealedKey(data.apiKey);
+          }
+          setCompletedSummary({
+            keyName: data.key.name,
+            remaining: data.key.remaining,
+          });
+          void refetchBalance();
+          onSuccess({
+            action: data.action,
+            key: data.key,
+            payment: data.payment,
+          });
+          return;
+        }
+      } catch (err) {
+        if (attempt >= 2) {
+          setStage("error");
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Network error while verifying transaction. Use Retry Verification below.",
+          );
+          return;
+        }
+        await waitWithHiddenPause(4000);
+      }
+    }
+
+    setStage("error");
+    setError(
+      "Transaction is taking longer than expected to reach finality. Click Retry Verification in a few seconds.",
+    );
+  }, [config.minConfirmations, onPendingTxChange, onRefreshDashboard, onSuccess, refetchBalance]);
+
   useEffect(() => {
-    if (!open) return;
-    cancelledRef.current = false;
-    const resolvedMode: PaymentModalMode =
-      initialMode === "topup" && canTopUp
-        ? "topup"
-        : !canCreate && canTopUp
-          ? "topup"
-          : "create";
-    setMode(resolvedMode);
-    setKeyName(`API Key ${keys.length + 1}`);
-    setSelectedKeyId(initialKeyId || keys[0]?.id || "");
-    setStage("idle");
-    setTxHash(null);
+    cancelledRef.current = !open;
+    return () => {
+      cancelledRef.current = true;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!open || wasOpen) return;
+
+    const useTopUp = canTopUp && (initialMode === "topup" || !canCreate);
+    setMode(pendingTx?.action ?? (useTopUp ? "topup" : "create"));
+    setKeyName(pendingTx?.name ?? `${plan.name} API Key ${keys.length + 1}`);
+    setSelectedKeyId(pendingTx?.keyId ?? initialKeyId ?? keys[0]?.id ?? "");
+    setStage(pendingTx ? "confirming" : "idle");
+    setTransaction(pendingTx ?? null);
     setConfirmations(0);
     setError(null);
     setRevealedKey(null);
     setCompletedSummary(null);
     setSavedConfirmed(false);
     setCopiedField(null);
-    void refetchBalance();
-    return () => {
-      cancelledRef.current = true;
-    };
-  }, [open, initialMode, initialKeyId, keys, canCreate, canTopUp, refetchBalance]);
+    if (pendingTx) void claimTransaction(pendingTx);
+  }, [
+    open, initialMode, initialKeyId, pendingTx, canTopUp, canCreate, keys,
+    plan.name, claimTransaction,
+  ]);
+
+  useEffect(() => {
+    if (open && !isAuthenticated && !revealedKey) onClose();
+  }, [open, isAuthenticated, revealedKey, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -165,8 +274,9 @@ export default function PaymentModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, stage, revealedKey, onClose]);
 
-  if (!open || !plan || !plan.priceRaw || !plan.credits) return null;
+  if (!open || !plan.available || !plan.priceRaw || !plan.credits) return null;
 
+  const price = formatUsdcRaw(plan.priceRaw);
   const requiredRaw = BigInt(plan.priceRaw);
   const balanceRaw = typeof rawBalance === "bigint" ? rawBalance : null;
   const hasEnoughUsdc = balanceRaw === null ? true : balanceRaw >= requiredRaw;
@@ -191,81 +301,8 @@ export default function PaymentModal({
     }
   }
 
-  async function claimTransaction(hash: `0x${string}`) {
-    if (!plan) return;
-    setStage("confirming");
-    setError(null);
-
-    for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt++) {
-      if (cancelledRef.current) return;
-      try {
-        const res = await fetch("/api/billing/claim", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            txHash: hash,
-            planId: plan.id,
-            action: mode,
-            name: mode === "create" ? keyName.trim() : undefined,
-            keyId: mode === "topup" ? selectedKeyId : undefined,
-          }),
-        });
-        const data = await res.json();
-
-        if (res.status === 202 && data.status === "confirming") {
-          setConfirmations(Number(data.confirmations ?? 0));
-          const delayMs = attempt < 4 ? 2500 : 4000;
-          await waitWithHiddenPause(delayMs);
-          continue;
-        }
-
-        if (!res.ok) {
-          setStage("error");
-          setError(data.error || "Unable to verify payment transaction.");
-          return;
-        }
-
-        if (data.status === "claimed") {
-          setConfirmations(config.minConfirmations);
-          setStage("completed");
-          if (data.action === "create" && data.apiKey) {
-            setRevealedKey(data.apiKey);
-          }
-          setCompletedSummary({
-            keyName: data.key.name,
-            remaining: data.key.remaining,
-            action: data.action,
-          });
-          void refetchBalance();
-          onSuccess({
-            action: data.action,
-            key: data.key,
-            payment: data.payment,
-          });
-          return;
-        }
-      } catch (err) {
-        if (attempt >= 2) {
-          setStage("error");
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Network error while verifying transaction. Use Retry Verification below.",
-          );
-          return;
-        }
-        await waitWithHiddenPause(3000);
-      }
-    }
-
-    setStage("error");
-    setError(
-      "Transaction is taking longer than expected to reach finality. Click Retry Verification in a few seconds.",
-    );
-  }
-
   async function handleSubmitPayment() {
-    if (!plan || !plan.priceRaw) return;
+    if (!plan.priceRaw) return;
     if (!config.billingReady || !config.treasuryAddress) {
       setError(
         "Billing treasury or signing key is not configured on this server yet.",
@@ -305,8 +342,25 @@ export default function PaymentModal({
         args: [config.treasuryAddress, BigInt(plan.priceRaw)],
         chainId: config.chainId,
       });
-      setTxHash(hash);
-      await claimTransaction(hash);
+      const tx: PendingTx = {
+        txHash: hash,
+        planId: plan.id,
+        action: mode,
+        ...(mode === "create" ? { name: keyName.trim() } : { keyId: selectedKeyId }),
+      };
+      onPendingTxChange(tx);
+      if (cancelledRef.current) return;
+      setTransaction(tx);
+      setStage("confirming");
+      const receipt = await publicClient
+        ?.waitForTransactionReceipt({
+          hash,
+          confirmations: config.minConfirmations,
+          timeout: 25_000,
+        })
+        .catch(() => null);
+      if (!receipt) await waitWithHiddenPause(3000);
+      await claimTransaction(tx);
     } catch (err) {
       setStage("idle");
       const msg =
@@ -352,7 +406,7 @@ export default function PaymentModal({
             </h2>
             <p className="dash-modal-subtitle">
               {plan.name} Pack · +{formatCredits(plan.credits)} prepaid credits ·{" "}
-              {plan.testnetPriceUsdc} USDC on {config.chainName}
+              {price} USDC on {config.chainName}
             </p>
           </div>
           {!closeLocked && (
@@ -368,7 +422,20 @@ export default function PaymentModal({
         </div>
 
         <div className="dash-modal-body">
-          {stage === "completed" && completedSummary ? (
+          {stage === "completed" && !completedSummary ? (
+            <div className="dash-notice dash-notice-success" role="status">
+              <CheckIcon size={16} className="dash-notice-icon" />
+              <div>
+                This payment was already credited. No further payment is needed.
+                {mode === "create" && (
+                  <>
+                    {" "}If you didn’t copy the API key, use <strong>Rotate</strong>{" "}
+                    to get a replacement.
+                  </>
+                )}
+              </div>
+            </div>
+          ) : completedSummary ? (
             <>
               {revealedKey ? (
                 <>
@@ -482,7 +549,7 @@ export default function PaymentModal({
                   role="tab"
                   aria-selected={mode === "create"}
                   className={`dash-segmented-btn ${mode === "create" ? "is-active" : ""}`}
-                  disabled={busy || !canCreate}
+                  disabled={busy || !!transaction || !canCreate}
                   onClick={() => {
                     setMode("create");
                     setError(null);
@@ -495,7 +562,7 @@ export default function PaymentModal({
                   role="tab"
                   aria-selected={mode === "topup"}
                   className={`dash-segmented-btn ${mode === "topup" ? "is-active" : ""}`}
-                  disabled={busy || !canTopUp}
+                  disabled={busy || !!transaction || !canTopUp}
                   onClick={() => {
                     setMode("topup");
                     setError(null);
@@ -518,7 +585,7 @@ export default function PaymentModal({
                     onChange={(e) => setKeyName(e.target.value)}
                     placeholder="e.g. Production Backend"
                     className="dash-input"
-                    disabled={busy}
+                    disabled={busy || !!transaction}
                   />
                   <span className="dash-hint">
                     Label for your dashboard ({keys.length}/{config.maxKeysPerWallet}{" "}
@@ -535,7 +602,7 @@ export default function PaymentModal({
                     className="dash-input"
                     value={selectedKeyId}
                     onChange={(e) => setSelectedKeyId(e.target.value)}
-                    disabled={busy}
+                    disabled={busy || !!transaction}
                   >
                     {keys.map((k) => (
                       <option key={k.id} value={k.id}>
@@ -586,7 +653,7 @@ export default function PaymentModal({
                   )}
                 </div>
                 <div className="dash-summary-row">
-                  <span>Your Testnet USDC Balance</span>
+                  <span>Your USDC Balance</span>
                   <span
                     className={`dash-mono ${!hasEnoughUsdc ? "dash-text-error" : ""}`}
                   >
@@ -598,17 +665,27 @@ export default function PaymentModal({
                 <div className="dash-summary-row dash-summary-total">
                   <span>Amount Due</span>
                   <strong className="dash-mono">
-                    {plan.testnetPriceUsdc} USDC
+                    {price} USDC
                   </strong>
                 </div>
               </div>
+
+              {!config.billingReady && (
+                <div className="dash-notice dash-notice-warning">
+                  <AlertIcon size={16} className="dash-notice-icon" />
+                  <div>
+                    Payments are disabled until the server’s treasury address
+                    and signing key environment variables are configured.
+                  </div>
+                </div>
+              )}
 
               {!hasEnoughUsdc && config.faucetUrl && (
                 <div className="dash-notice dash-notice-warning">
                   <AlertIcon size={16} className="dash-notice-icon" />
                   <div>
                     Your wallet needs at least{" "}
-                    <strong>{plan.testnetPriceUsdc} USDC</strong> on{" "}
+                    <strong>{price} USDC</strong> on{" "}
                     {config.chainName}.{" "}
                     <a
                       href={config.faucetUrl}
@@ -616,7 +693,7 @@ export default function PaymentModal({
                       rel="noreferrer"
                       className="dash-link"
                     >
-                      Get free Base Sepolia USDC from Circle Faucet{" "}
+                      Get free {config.chainName} USDC from Circle Faucet{" "}
                       <ExternalLinkIcon size={12} />
                     </a>
                   </div>
@@ -634,7 +711,7 @@ export default function PaymentModal({
                       {step1Done ? <CheckIcon size={12} /> : "1"}
                     </span>
                     <div>
-                      <strong>Confirm {plan.testnetPriceUsdc} USDC transfer</strong>
+                      <strong>Confirm {price} USDC transfer</strong>
                       <span>Approve ERC-20 transfer in your wallet</span>
                     </div>
                   </li>
@@ -660,7 +737,7 @@ export default function PaymentModal({
                     <div>
                       <strong>
                         {mode === "create"
-                          ? "Mint Role 6 API key"
+                          ? `Mint Role ${plan.role} API key`
                           : "Credit existing key"}
                       </strong>
                       <span>Atomic write to Cloudflare D1 quota ledger</span>
@@ -703,7 +780,7 @@ export default function PaymentModal({
             >
               Done
             </button>
-          ) : txHash && stage === "error" ? (
+          ) : transaction && stage === "error" ? (
             <>
               <button
                 type="button"
@@ -715,7 +792,7 @@ export default function PaymentModal({
               <button
                 type="button"
                 className="dash-btn dash-btn-primary"
-                onClick={() => claimTransaction(txHash)}
+                onClick={() => claimTransaction(transaction)}
               >
                 Retry Verification
               </button>
@@ -743,13 +820,13 @@ export default function PaymentModal({
               >
                 {switchingChain
                   ? "Switching network..."
-                  : wrongChain
-                    ? `Switch to ${config.chainName}`
+                  : stage === "confirming"
+                    ? `Confirming (${confirmations}/${config.minConfirmations})...`
                     : stage === "signing_tx"
                       ? "Confirm in Wallet..."
-                      : stage === "confirming"
-                        ? `Confirming (${confirmations}/${config.minConfirmations})...`
-                        : `Pay ${plan.testnetPriceUsdc} USDC`}
+                      : wrongChain
+                        ? `Switch to ${config.chainName}`
+                        : `Pay ${price} USDC`}
               </button>
             </>
           )}

@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import {
   billingJson,
   enforceBillingRateLimit,
+  enforceSameOrigin,
   getBillingRuntime,
   handleBillingError,
   requireDashboardSession,
@@ -13,6 +14,7 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> },
 ) {
   try {
+    enforceSameOrigin(req);
     const { db, config, rateLimit } = await getBillingRuntime();
     await enforceBillingRateLimit(req, rateLimit, "billing-write");
     const { wallet } = await requireDashboardSession(req, config);

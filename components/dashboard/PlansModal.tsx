@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import type { PublicBillingConfig } from "@/utils/billing/config";
-import { formatCredits } from "@/utils/billing/plans";
+import { formatCredits, formatUsdcRaw } from "@/utils/billing/plans";
 import { ArrowRightIcon, CheckIcon, CloseIcon, ExternalLinkIcon } from "./Icons";
 
 interface PlansModalProps {
@@ -82,7 +82,7 @@ export default function PlansModal({
                 <span
                   className={`dash-badge ${plan.available ? "dash-badge-success" : ""}`}
                 >
-                  {plan.available ? "Testnet Open" : "Coming Soon"}
+                  {plan.available ? (config.isTestnet ? "Testnet Open" : "Available") : "Coming Soon"}
                 </span>
               </div>
 
@@ -98,11 +98,11 @@ export default function PlansModal({
               <div
                 className={`dash-plan-testnet-note ${plan.available ? "" : "is-muted"}`}
               >
-                {plan.available && plan.testnetPriceUsdc ? (
+                {plan.available && plan.priceRaw ? (
                   <>
-                    Testnet:{" "}
+                    {config.isTestnet && "Testnet · "}
                     <strong className="dash-mono">
-                      {plan.testnetPriceUsdc} USDC
+                      {formatUsdcRaw(plan.priceRaw)} USDC
                     </strong>{" "}
                     · {config.chainName}
                   </>
@@ -148,20 +148,20 @@ export default function PlansModal({
                     >
                       {isAuthenticated
                         ? canCreateMore
-                          ? `Get ${plan.name} (${plan.testnetPriceUsdc} USDC)`
-                          : "Max 5 Keys Reached"
+                          ? `Get ${plan.name} (${formatUsdcRaw(plan.priceRaw!)} USDC)`
+                          : `Max ${config.maxKeysPerWallet} Keys Reached`
                         : isConnected
                           ? `Sign in for ${plan.name}`
                           : `Get ${plan.name}`}
                       <ArrowRightIcon size={14} />
                     </button>
-                    {isAuthenticated && hasExistingKeys && (
+                    {(!isAuthenticated || hasExistingKeys) && (
                       <button
                         type="button"
                         className="dash-btn dash-btn-secondary dash-btn-block"
                         onClick={onSelectTopUp}
                       >
-                        Top Up Existing Key (+200k)
+                        Top Up Existing Key (+{formatCredits(plan.credits!)})
                       </button>
                     )}
                   </div>

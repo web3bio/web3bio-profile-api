@@ -13,7 +13,6 @@ import {
   formatCredits,
   formatUsdcRaw,
   MAX_KEYS_PER_WALLET,
-  PAID_RATE_LIMIT_LABEL,
 } from "@/utils/billing/plans";
 import type {
   BillingPaymentRecord,
@@ -33,7 +32,7 @@ import {
   TerminalIcon,
   WalletIcon,
 } from "./Icons";
-import PaymentModal, { type PaymentModalMode } from "./PaymentModal";
+import PaymentModal, { type PaymentModalMode, type PendingTx } from "./PaymentModal";
 import PlansModal from "./PlansModal";
 import RotateKeyModal from "./RotateKeyModal";
 import { useWalletModal } from "./Web3Provider";
@@ -52,7 +51,12 @@ const FALLBACK_CONFIG: PublicBillingConfig = {
   plans: BILLING_PLANS,
 };
 
-const PLUS_PACK_CREDITS = 200_000;
+const PENDING_TX_STORAGE = "w3b_pending_billing_tx";
+
+interface Checkout {
+  mode: PaymentModalMode;
+  keyId?: string | null;
+}
 
 function shortAddress(address: string) {
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
@@ -98,11 +102,13 @@ export default function DashboardClient() {
   }>({ loading: false });
 
   const [plansOpen, setPlansOpen] = useState(false);
-  const [paymentModal, setPaymentModal] = useState<{
-    open: boolean;
-    mode: PaymentModalMode;
-    keyId?: string | null;
-  }>({ open: false, mode: "create", keyId: null });
+  const [pendingCheckout, setPendingCheckout] = useState<Checkout | null>(null);
+  const [paymentModal, setPaymentModal] = useState<
+    (Checkout & { pendingTx?: PendingTx }) | null
+  >(null);
+  const [pendingByWallet, setPendingByWallet] = useState<Record<string, PendingTx>>(
+    () => JSON.parse(sessionStorage.getItem(PENDING_TX_STORAGE) ?? "{}"),
+  );
   const [rotateTarget, setRotateTarget] = useState<WalletKeyRecord | null>(
     null,
   );
@@ -121,10 +127,35 @@ export default function DashboardClient() {
       ? window.location.origin
       : "https://api.web3.bio";
 
-  const connectedWallet = address?.toLowerCase() ?? null;
-  const isAuthenticated = Boolean(
-    connectedWallet && dashboard && dashboard.wallet === connectedWallet,
-  );
+  const connectedWallet = isConnected && address ? address.toLowerCase() : null;
+  const isAuthenticated = dashboard !== null && dashboard.wallet === connectedWallet;
+
+  const pendingTx = connectedWallet ? pendingByWallet[connectedWallet] : undefined;
+
+  function updatePendingTx(tx: PendingTx | null) {
+    if (!connectedWallet) return;
+    setPendingByWallet((prev) => {
+      const next = { ...prev };
+      if (tx) next[connectedWallet] = tx;
+      else delete next[connectedWallet];
+      return next;
+    });
+  }
+
+  useEffect(() => {
+    if (Object.keys(pendingByWallet).length) {
+      sessionStorage.setItem(PENDING_TX_STORAGE, JSON.stringify(pendingByWallet));
+    } else {
+      sessionStorage.removeItem(PENDING_TX_STORAGE);
+    }
+  }, [pendingByWallet]);
+
+  useEffect(() => {
+    if (isAuthenticated && pendingCheckout) {
+      setPaymentModal(pendingCheckout);
+      setPendingCheckout(null);
+    }
+  }, [isAuthenticated, pendingCheckout]);
 
   useEffect(() => {
     if (
@@ -244,6 +275,7 @@ export default function DashboardClient() {
   }
 
   async function handleSignOut() {
+    setPendingCheckout(null);
     setBannerError(null);
     try {
       await fetch("/api/billing/auth/logout", { method: "POST" });
@@ -256,15 +288,13 @@ export default function DashboardClient() {
 
   function openCheckout(mode: PaymentModalMode, keyId?: string | null) {
     closePlansModal();
-    if (!isConnected) {
-      openWalletModal();
+    if (isAuthenticated) {
+      setPaymentModal({ mode, keyId });
       return;
     }
-    if (!isAuthenticated) {
-      void handleSignIn();
-      return;
-    }
-    setPaymentModal({ open: true, mode, keyId: keyId ?? null });
+    setPendingCheckout({ mode, keyId });
+    if (isConnected) void handleSignIn();
+    else openWalletModal();
   }
 
   async function handleQuotaLookup(e: React.FormEvent) {
@@ -385,20 +415,29 @@ export default function DashboardClient() {
     }
   }
 
-  const keys = dashboard?.keys ?? [];
-  const payments = dashboard?.payments ?? [];
+  const plus = config.plans.find((plan) => plan.id === "plus")!;
+  const keys = isAuthenticated ? dashboard.keys : [];
+  const payments = isAuthenticated ? dashboard.payments : [];
   const canCreateMore = keys.length < config.maxKeysPerWallet;
 
-  const trimmedQuery = searchQuery.trim();
+  const trimmedQuery = searchQuery.trim().toLowerCase();
   const isJwtQuery = trimmedQuery.replace(/^bearer\s+/i, "").includes(".");
   const filteredKeys =
     trimmedQuery && !isJwtQuery
       ? keys.filter(
           (k) =>
-            k.name.toLowerCase().includes(trimmedQuery.toLowerCase()) ||
-            k.keyHint.toLowerCase().includes(trimmedQuery.toLowerCase()),
+            k.name.toLowerCase().includes(trimmedQuery) ||
+            k.keyHint.toLowerCase().includes(trimmedQuery),
         )
       : keys;
+  const filteredPayments =
+    activeTab === "history" && trimmedQuery && !isJwtQuery
+      ? payments.filter(
+          (payment) =>
+            payment.keyName.toLowerCase().includes(trimmedQuery) ||
+            payment.txHash.toLowerCase().includes(trimmedQuery),
+        )
+      : payments;
 
   return (
     <div className="dash-root">
@@ -419,7 +458,10 @@ export default function DashboardClient() {
 
           <div className="dash-topbar-actions">
             <span className="dash-net-pill">
-              <span className="dash-dot dash-dot-warning" aria-hidden="true" />
+              <span
+                className={`dash-dot ${config.isTestnet ? "dash-dot-warning" : "dash-dot-success"}`}
+                aria-hidden="true"
+              />
               {config.chainName}
             </span>
 
@@ -461,8 +503,8 @@ export default function DashboardClient() {
             <h1 className="dash-page-title">API Keys</h1>
             <p className="dash-page-desc">
               {isAuthenticated
-                ? `${formatCredits(dashboard?.totalRemaining ?? 0)} credits · ${dashboard?.activeKeyCount ?? 0}/${config.maxKeysPerWallet} keys · ${PAID_RATE_LIMIT_LABEL}`
-                : `${config.chainName} USDC · ${PAID_RATE_LIMIT_LABEL} · Role 6`}
+                ? `${formatCredits(dashboard.totalRemaining)} credits · ${dashboard.activeKeyCount}/${config.maxKeysPerWallet} keys · ${plus.rateLimit}`
+                : `${config.chainName} USDC · ${plus.rateLimit} · Role ${plus.role}`}
             </p>
           </div>
 
@@ -474,26 +516,7 @@ export default function DashboardClient() {
             >
               Plans
             </button>
-            {!isConnected ? (
-              <button
-                type="button"
-                className="dash-btn dash-btn-primary"
-                onClick={openWalletModal}
-              >
-                <WalletIcon size={15} />
-                Connect Wallet
-              </button>
-            ) : !isAuthenticated ? (
-              <button
-                type="button"
-                className="dash-btn dash-btn-primary"
-                onClick={handleSignIn}
-                disabled={signingIn || loadingDashboard}
-              >
-                <KeyIcon size={15} />
-                {signingIn ? "Signing in..." : "Sign in"}
-              </button>
-            ) : (
+            {isAuthenticated && (
               <button
                 type="button"
                 className="dash-btn dash-btn-primary"
@@ -511,6 +534,29 @@ export default function DashboardClient() {
           <div className="dash-notice dash-notice-error" role="alert">
             <AlertIcon size={16} className="dash-notice-icon" />
             <div>{bannerError}</div>
+          </div>
+        )}
+
+        {isAuthenticated && pendingTx && !paymentModal && (
+          <div className="dash-notice dash-notice-warning dash-pending-payment">
+            <span>
+              Unclaimed payment{" "}
+              <span className="dash-mono">{shortAddress(pendingTx.txHash)}</span>
+            </span>
+            <button
+              type="button"
+              className="dash-btn dash-btn-secondary dash-btn-sm"
+              onClick={() => setPaymentModal({ mode: pendingTx.action, pendingTx })}
+            >
+              Resume Verification
+            </button>
+            <button
+              type="button"
+              className="dash-btn dash-btn-ghost dash-btn-sm"
+              onClick={() => updatePendingTx(null)}
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
@@ -536,6 +582,17 @@ export default function DashboardClient() {
             </button>
           </div>
 
+          {isAuthenticated && (
+            <button
+              type="button"
+              className="dash-btn dash-btn-ghost dash-btn-sm"
+              onClick={() => void loadDashboard(connectedWallet)}
+              disabled={loadingDashboard}
+            >
+              <RotateIcon size={13} /> Refresh
+            </button>
+          )}
+
           <form className="dash-search-form" onSubmit={handleQuotaLookup}>
             <div className="dash-search-box">
               <SearchIcon size={14} className="dash-search-icon" />
@@ -548,9 +605,11 @@ export default function DashboardClient() {
                     setQuotaLookup({ loading: false });
                   }
                 }}
-                placeholder="Filter keys or paste API key to check /quota"
+                placeholder={activeTab === "history"
+                  ? "Filter by key name or transaction hash"
+                  : "Filter keys or paste API key to check /quota"}
                 className="dash-search-input"
-                aria-label="Filter keys or check API key quota"
+                aria-label="Filter keys or history, or check API key quota"
               />
             </div>
             {isJwtQuery && (
@@ -589,11 +648,15 @@ export default function DashboardClient() {
           </div>
         )}
 
-        {activeTab === "keys" ? (
+        {activeTab === "keys" || !isAuthenticated ? (
           <div className="dash-table-wrap">
             {!isConnected ? (
               <div className="dash-table-empty">
-                <p>Connect your wallet to view and manage your API keys.</p>
+                <p>
+                  {activeTab === "history"
+                    ? "Connect your wallet to view your payments."
+                    : "Connect your wallet to view and manage your API keys."}
+                </p>
                 <div className="dash-empty-actions">
                   <button
                     type="button"
@@ -602,13 +665,6 @@ export default function DashboardClient() {
                   >
                     <WalletIcon size={14} />
                     Connect Wallet
-                  </button>
-                  <button
-                    type="button"
-                    className="dash-btn dash-btn-secondary dash-btn-sm"
-                    onClick={() => setPlansOpen(true)}
-                  >
-                    View Plans
                   </button>
                 </div>
               </div>
@@ -619,7 +675,7 @@ export default function DashboardClient() {
                   <code className="dash-inline-code">
                     {shortAddress(address!)}
                   </code>{" "}
-                  to load your keys.
+                  to load your {activeTab === "history" ? "payments" : "keys"}.
                 </p>
                 <div className="dash-empty-actions">
                   <button
@@ -630,13 +686,6 @@ export default function DashboardClient() {
                   >
                     <KeyIcon size={14} />
                     {signingIn ? "Waiting for signature..." : "Sign in"}
-                  </button>
-                  <button
-                    type="button"
-                    className="dash-btn dash-btn-secondary dash-btn-sm"
-                    onClick={() => setPlansOpen(true)}
-                  >
-                    View Plans
                   </button>
                 </div>
               </div>
@@ -649,7 +698,7 @@ export default function DashboardClient() {
               <div className="dash-table-empty">
                 <p>
                   {keys.length === 0
-                    ? "No API keys yet. Get Plus (0.1 USDC) for 200,000 requests."
+                    ? `No API keys yet. Get ${plus.name} (${formatUsdcRaw(plus.priceRaw!)} USDC) for ${formatCredits(plus.credits!)} requests.`
                     : "No keys match your filter."}
                 </p>
                 {keys.length === 0 && (
@@ -660,14 +709,7 @@ export default function DashboardClient() {
                       onClick={() => openCheckout("create")}
                     >
                       <PlusIcon size={14} />
-                      Get Plus Key
-                    </button>
-                    <button
-                      type="button"
-                      className="dash-btn dash-btn-secondary dash-btn-sm"
-                      onClick={() => setPlansOpen(true)}
-                    >
-                      View Plans
+                      Get {plus.name} Key
                     </button>
                   </div>
                 )}
@@ -687,7 +729,7 @@ export default function DashboardClient() {
                   {filteredKeys.map((item) => {
                     const pct = Math.min(
                       100,
-                      Math.round((item.remaining / PLUS_PACK_CREDITS) * 100),
+                      Math.round((item.remaining / plus.credits!) * 100),
                     );
                     const isLow = item.remaining < 10_000;
                     const isEditing = editingKeyId === item.id;
@@ -787,7 +829,7 @@ export default function DashboardClient() {
                             <div className="dash-progress" aria-hidden="true">
                               <div
                                 className={`dash-progress-fill ${isLow ? "is-low" : ""}`}
-                                style={{ width: `${pct}%` }}
+                                style={{ width: `${item.remaining > 0 ? Math.max(2, pct) : 0}%` }}
                               />
                             </div>
                           </div>
@@ -836,13 +878,9 @@ export default function DashboardClient() {
           </div>
         ) : (
           <div className="dash-table-wrap">
-            {!isAuthenticated ? (
+            {filteredPayments.length === 0 ? (
               <div className="dash-table-empty">
-                <p>Connect and sign in with your wallet to view payments.</p>
-              </div>
-            ) : payments.length === 0 ? (
-              <div className="dash-table-empty">
-                <p>No payments yet.</p>
+                <p>{payments.length ? "No payments match your filter." : "No payments yet."}</p>
               </div>
             ) : (
               <table className="dash-table">
@@ -857,7 +895,7 @@ export default function DashboardClient() {
                   </tr>
                 </thead>
                 <tbody>
-                  {payments.map((payment) => (
+                  {filteredPayments.map((payment) => (
                     <tr key={payment.orderId}>
                       <td data-label="Time" className="dash-muted">
                         {formatDateTime(payment.createdAt)}
@@ -911,23 +949,32 @@ export default function DashboardClient() {
         onSelectTopUp={() => openCheckout("topup", keys[0]?.id)}
       />
 
-      <PaymentModal
-        open={paymentModal.open}
-        initialMode={paymentModal.mode}
-        initialKeyId={paymentModal.keyId}
-        config={config}
-        keys={keys}
-        apiBaseUrl={apiBaseUrl}
-        onClose={() => setPaymentModal((prev) => ({ ...prev, open: false }))}
-        onSuccess={handlePaymentSuccess}
-      />
+      {paymentModal && (
+        <PaymentModal
+          open
+          isAuthenticated={isAuthenticated}
+          initialMode={paymentModal.mode}
+          initialKeyId={paymentModal.keyId}
+          pendingTx={paymentModal.pendingTx}
+          onPendingTxChange={updatePendingTx}
+          onRefreshDashboard={() => void loadDashboard(connectedWallet)}
+          config={config}
+          keys={keys}
+          apiBaseUrl={apiBaseUrl}
+          onClose={() => setPaymentModal(null)}
+          onSuccess={handlePaymentSuccess}
+        />
+      )}
 
-      <RotateKeyModal
-        targetKey={rotateTarget}
-        apiBaseUrl={apiBaseUrl}
-        onClose={() => setRotateTarget(null)}
-        onRotated={handleKeyRotated}
-      />
+      {rotateTarget && (
+        <RotateKeyModal
+          targetKey={rotateTarget}
+          isAuthenticated={isAuthenticated}
+          apiBaseUrl={apiBaseUrl}
+          onClose={() => setRotateTarget(null)}
+          onRotated={handleKeyRotated}
+        />
+      )}
     </div>
   );
 }

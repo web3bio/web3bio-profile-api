@@ -298,17 +298,7 @@ export async function claimUsdcPayment(params: {
   const txHashLower = params.txHash.trim().toLowerCase() as Hex;
 
   let createKeyName: string | null = null;
-  let targetKeyRow: {
-    id: string;
-    key_hash: string;
-    key_hint: string;
-    name: string;
-    role: number;
-    plan_id: string;
-    status: string;
-    created_at: number;
-    updated_at: number;
-  } | null = null;
+  const targetId = params.keyId?.trim();
 
   if (params.action === "create") {
     createKeyName = sanitizeKeyName(params.name);
@@ -346,7 +336,6 @@ export async function claimUsdcPayment(params: {
       );
     }
   } else {
-    const targetId = typeof params.keyId === "string" ? params.keyId.trim() : "";
     if (!targetId) {
       throw new BillingServiceError(
         400,
@@ -362,7 +351,7 @@ export async function claimUsdcPayment(params: {
         .bind(txHashLower),
       params.db
         .prepare(
-          `SELECT id, key_hash, key_hint, name, role, plan_id, status, created_at, updated_at
+          `SELECT id
            FROM wallet_keys
            WHERE id = ?1 AND wallet = ?2 AND status = 'active'
            LIMIT 1`,
@@ -383,7 +372,6 @@ export async function claimUsdcPayment(params: {
         "Target API key was not found for this wallet.",
       );
     }
-    targetKeyRow = keyRes.results[0] as unknown as typeof targetKeyRow;
   }
 
   const verifyTransfer = params.verifyTransfer ?? verifyUsdcTransferOnchain;
@@ -505,16 +493,17 @@ export async function claimUsdcPayment(params: {
     }
   }
 
-  // Top-up existing key
-  const existing = targetKeyRow!;
+  // Rotation can change the active hash while the transfer is being verified.
   try {
-    const [, , , balanceRes] = await params.db.batch<{ remaining: number }>([
+    const [, , , selected] = await params.db.batch([
       params.db
         .prepare(
           `INSERT INTO billing_payments (
              order_id, chain_id, tx_hash, log_index, wallet, key_id, key_hash,
              action, plan_id, amount_raw, credits, created_at
-           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'topup', ?8, ?9, ?10, ?11)`,
+           )
+           SELECT ?1, ?2, ?3, ?4, ?5, id, key_hash, 'topup', ?7, ?8, ?9, ?10
+           FROM wallet_keys WHERE id = ?6 AND wallet = ?5 AND status = 'active'`,
         )
         .bind(
           orderId,
@@ -522,8 +511,7 @@ export async function claimUsdcPayment(params: {
           txHashLower,
           verification.logIndex,
           params.wallet,
-          existing.id,
-          existing.key_hash,
+          targetId,
           plan.id,
           verification.amountRaw,
           plan.credits,
@@ -531,38 +519,46 @@ export async function claimUsdcPayment(params: {
         ),
       params.db
         .prepare(
-          `INSERT INTO topups (order_id, key_hash, credits) VALUES (?1, ?2, ?3)`,
+          `INSERT INTO topups (order_id, key_hash, credits)
+           SELECT order_id, key_hash, credits FROM billing_payments WHERE order_id = ?1`,
         )
-        .bind(orderId, existing.key_hash, plan.credits),
+        .bind(orderId),
       params.db
-        .prepare(`UPDATE wallet_keys SET updated_at = ?1 WHERE id = ?2`)
-        .bind(now, existing.id),
+        .prepare(
+          `UPDATE wallet_keys SET updated_at = ?1
+           WHERE id = ?2 AND wallet = ?3 AND status = 'active'`,
+        )
+        .bind(now, targetId, params.wallet),
       params.db
-        .prepare(`SELECT remaining FROM api_keys WHERE key_hash = ?1`)
-        .bind(existing.key_hash),
+        .prepare(
+          `SELECT k.id, k.name, k.key_hint, k.role, k.plan_id, k.status,
+                  k.created_at, k.updated_at, COALESCE(a.remaining, 0) AS remaining
+           FROM wallet_keys k
+           LEFT JOIN api_keys a ON a.key_hash = k.key_hash
+           WHERE k.id = ?1 AND k.wallet = ?2 AND k.status = 'active'`,
+        )
+        .bind(targetId, params.wallet),
     ]);
 
+    if (!selected.results.length) {
+      throw new BillingServiceError(
+        404,
+        "KEY_NOT_FOUND",
+        "Target API key was not found for this wallet.",
+      );
+    }
+    const key = mapKeyRow(selected.results[0]);
     return {
       status: "claimed",
       action: "topup",
-      key: {
-        id: existing.id,
-        name: existing.name,
-        keyHint: existing.key_hint,
-        role: Number(existing.role),
-        planId: existing.plan_id,
-        status: existing.status,
-        remaining: Number(balanceRes.results[0]?.remaining ?? plan.credits),
-        createdAt: Number(existing.created_at),
-        updatedAt: now,
-      },
+      key,
       payment: {
         orderId,
         chainId: params.config.chainId,
         txHash: txHashLower,
         logIndex: verification.logIndex,
-        keyId: existing.id,
-        keyName: existing.name,
+        keyId: key.id,
+        keyName: key.name,
         action: "topup",
         planId: plan.id,
         amountRaw: verification.amountRaw,
