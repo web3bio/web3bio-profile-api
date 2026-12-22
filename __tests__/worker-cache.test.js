@@ -551,7 +551,17 @@ describe("Worker API", () => {
   });
 
   it("meters keyed HEAD and 204 responses and keeps public assets outside billing", async () => {
-    for (const path of ["/", "/api", "/llms.txt", "/favicon.ico", "/_next/static/file.js"]) {
+    for (const path of [
+      "/",
+      "/api",
+      "/dashboard",
+      "/Dashboard/",
+      "/api/billing/keys",
+      "/api/billing/claim",
+      "/llms.txt",
+      "/favicon.ico",
+      "/_next/static/file.js",
+    ]) {
       expect((await request(path, paid)).headers.has("X-Quota-Remaining")).toBe(false);
     }
     expect(env.QUOTA_DB.batch).not.toHaveBeenCalled();

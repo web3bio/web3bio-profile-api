@@ -1,3 +1,9 @@
+const { initOpenNextCloudflareForDev } = require("@opennextjs/cloudflare");
+
+if (process.env.NODE_ENV === "development") {
+  initOpenNextCloudflareForDev();
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -74,6 +80,11 @@ const nextConfig = {
   // Disable image optimization for static export compatibility
   images: {
     unoptimized: true,
+  },
+
+  webpack: (config) => {
+    config.externals.push("pino-pretty", "lokijs", "encoding");
+    return config;
   },
 };
 

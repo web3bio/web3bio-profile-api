@@ -301,6 +301,8 @@ const handler = {
     const url = new URL(request.url);
     const path = policyPath(url.pathname);
     if (url.pathname === "/" || /^\/api\/?$/i.test(url.pathname) ||
+        path === "/dashboard" || path.startsWith("/dashboard/") ||
+        path === "/billing" || path.startsWith("/billing/") ||
         url.pathname === "/_next" || url.pathname.startsWith("/_next/") || STATIC_PATHS.has(url.pathname)) {
       return openNextHandler.fetch(request, env, ctx);
     }

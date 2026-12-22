@@ -1,0 +1,933 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { useAccount, useDisconnect, useSignMessage } from "wagmi";
+import type { PublicBillingConfig } from "@/utils/billing/config";
+import {
+  BILLING_PLANS,
+  DEFAULT_CHAIN_ID,
+  DEFAULT_EXPLORER_URL,
+  DEFAULT_MIN_CONFIRMATIONS,
+  DEFAULT_USDC_ADDRESS,
+  formatCredits,
+  formatUsdcRaw,
+  MAX_KEYS_PER_WALLET,
+  PAID_RATE_LIMIT_LABEL,
+} from "@/utils/billing/plans";
+import type {
+  BillingPaymentRecord,
+  WalletDashboardPayload,
+  WalletKeyRecord,
+} from "@/utils/billing/service";
+import {
+  AlertIcon,
+  CheckIcon,
+  CopyIcon,
+  EditIcon,
+  ExternalLinkIcon,
+  KeyIcon,
+  PlusIcon,
+  RotateIcon,
+  SearchIcon,
+  TerminalIcon,
+  WalletIcon,
+} from "./Icons";
+import PaymentModal, { type PaymentModalMode } from "./PaymentModal";
+import PlansModal from "./PlansModal";
+import RotateKeyModal from "./RotateKeyModal";
+import { useWalletModal } from "./Web3Provider";
+
+const FALLBACK_CONFIG: PublicBillingConfig = {
+  chainId: DEFAULT_CHAIN_ID,
+  chainName: "Base Sepolia",
+  isTestnet: true,
+  usdcAddress: DEFAULT_USDC_ADDRESS.toLowerCase() as `0x${string}`,
+  treasuryAddress: null,
+  explorerUrl: DEFAULT_EXPLORER_URL,
+  faucetUrl: "https://faucet.circle.com/",
+  minConfirmations: DEFAULT_MIN_CONFIRMATIONS,
+  maxKeysPerWallet: MAX_KEYS_PER_WALLET,
+  billingReady: false,
+  plans: BILLING_PLANS,
+};
+
+const PLUS_PACK_CREDITS = 200_000;
+
+function shortAddress(address: string) {
+  return `${address.slice(0, 6)}...${address.slice(-4)}`;
+}
+
+function formatDate(unixSeconds: number) {
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(new Date(unixSeconds * 1000));
+}
+
+function formatDateTime(unixSeconds: number) {
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(unixSeconds * 1000));
+}
+
+export default function DashboardClient() {
+  const { address, isConnected } = useAccount();
+  const { disconnect } = useDisconnect();
+  const { signMessageAsync } = useSignMessage();
+  const { openWalletModal } = useWalletModal();
+
+  const [config, setConfig] = useState<PublicBillingConfig>(FALLBACK_CONFIG);
+  const [dashboard, setDashboard] = useState<WalletDashboardPayload | null>(
+    null,
+  );
+  const [loadingDashboard, setLoadingDashboard] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<"keys" | "history">("keys");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [quotaLookup, setQuotaLookup] = useState<{
+    loading: boolean;
+    remaining?: number;
+    error?: string;
+  }>({ loading: false });
+
+  const [plansOpen, setPlansOpen] = useState(false);
+  const [paymentModal, setPaymentModal] = useState<{
+    open: boolean;
+    mode: PaymentModalMode;
+    keyId?: string | null;
+  }>({ open: false, mode: "create", keyId: null });
+  const [rotateTarget, setRotateTarget] = useState<WalletKeyRecord | null>(
+    null,
+  );
+
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
+  const [savingRename, setSavingRename] = useState(false);
+
+  const [expandedCurlKeyId, setExpandedCurlKeyId] = useState<string | null>(
+    null,
+  );
+  const [copiedCurlId, setCopiedCurlId] = useState<string | null>(null);
+
+  const apiBaseUrl =
+    typeof window !== "undefined"
+      ? window.location.origin
+      : "https://api.web3.bio";
+
+  const connectedWallet = address?.toLowerCase() ?? null;
+  const isAuthenticated = Boolean(
+    connectedWallet && dashboard && dashboard.wallet === connectedWallet,
+  );
+
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("plans") === "1"
+    ) {
+      setPlansOpen(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/billing/config", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setConfig(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadDashboard = useCallback(async (expectedWallet: string | null) => {
+    if (!expectedWallet) {
+      setDashboard(null);
+      return;
+    }
+    setLoadingDashboard(true);
+    setBannerError(null);
+    try {
+      const res = await fetch("/api/billing/keys", { cache: "no-store" });
+      if (res.status === 401) {
+        setDashboard(null);
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) {
+        setDashboard(null);
+        setBannerError(data.error || "Unable to load API keys.");
+        return;
+      }
+      if (
+        typeof data.wallet === "string" &&
+        data.wallet.toLowerCase() !== expectedWallet
+      ) {
+        await fetch("/api/billing/auth/logout", { method: "POST" });
+        setDashboard(null);
+        return;
+      }
+      setDashboard(data);
+    } catch {
+      setBannerError("Network error while loading API keys.");
+    } finally {
+      setLoadingDashboard(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDashboard(connectedWallet);
+  }, [connectedWallet, loadDashboard]);
+
+  function closePlansModal() {
+    setPlansOpen(false);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("plans")) {
+        url.searchParams.delete("plans");
+        window.history.replaceState({}, "", url.pathname + url.search);
+      }
+    }
+  }
+
+  async function handleSignIn() {
+    if (!address || signingIn) return;
+    setSigningIn(true);
+    setBannerError(null);
+    try {
+      const nonceRes = await fetch("/api/billing/auth/nonce", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wallet: address }),
+      });
+      const nonceData = await nonceRes.json();
+      if (!nonceRes.ok) {
+        throw new Error(nonceData.error || "Could not initialize sign-in.");
+      }
+
+      const signature = await signMessageAsync({ message: nonceData.message });
+
+      const verifyRes = await fetch("/api/billing/auth/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          wallet: address,
+          nonce: nonceData.nonce,
+          issuedAt: nonceData.issuedAt,
+          signature,
+        }),
+      });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok) {
+        throw new Error(verifyData.error || "Signature verification failed.");
+      }
+
+      await loadDashboard(address.toLowerCase());
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Wallet sign-in failed.";
+      setBannerError(
+        msg.includes("User rejected")
+          ? "Sign-in request was rejected in your wallet."
+          : msg,
+      );
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function handleSignOut() {
+    setBannerError(null);
+    try {
+      await fetch("/api/billing/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore network errors on logout.
+    }
+    setDashboard(null);
+    disconnect();
+  }
+
+  function openCheckout(mode: PaymentModalMode, keyId?: string | null) {
+    closePlansModal();
+    if (!isConnected) {
+      openWalletModal();
+      return;
+    }
+    if (!isAuthenticated) {
+      void handleSignIn();
+      return;
+    }
+    setPaymentModal({ open: true, mode, keyId: keyId ?? null });
+  }
+
+  async function handleQuotaLookup(e: React.FormEvent) {
+    e.preventDefault();
+    const raw = searchQuery.trim();
+    if (!raw) {
+      setQuotaLookup({ loading: false });
+      return;
+    }
+    const token = raw.replace(/^bearer\s+/i, "").trim();
+    if (!token.includes(".")) {
+      setQuotaLookup({ loading: false });
+      return;
+    }
+
+    setQuotaLookup({ loading: true });
+    try {
+      const res = await fetch("/quota", {
+        headers: { "X-API-KEY": `Bearer ${token}` },
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQuotaLookup({
+          loading: false,
+          error: data.message || data.error || "Invalid API key.",
+        });
+        return;
+      }
+      setQuotaLookup({
+        loading: false,
+        remaining: Number(data.remaining ?? 0),
+      });
+    } catch {
+      setQuotaLookup({
+        loading: false,
+        error: "Unable to reach /quota endpoint.",
+      });
+    }
+  }
+
+  async function handleSaveRename(keyId: string) {
+    const trimmed = editingName.trim();
+    if (!trimmed || savingRename) return;
+    setSavingRename(true);
+    setBannerError(null);
+    try {
+      const res = await fetch(
+        `/api/billing/keys/${encodeURIComponent(keyId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: trimmed }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not rename API key.");
+      }
+      setDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              keys: prev.keys.map((k) => (k.id === keyId ? data.key : k)),
+            }
+          : prev,
+      );
+      setEditingKeyId(null);
+    } catch (err) {
+      setBannerError(
+        err instanceof Error ? err.message : "Could not rename API key.",
+      );
+    } finally {
+      setSavingRename(false);
+    }
+  }
+
+  function handlePaymentSuccess(payload: {
+    action: "create" | "topup";
+    key: WalletKeyRecord;
+    payment: BillingPaymentRecord;
+  }) {
+    setDashboard((prev) => {
+      if (!prev) return prev;
+      const nextKeys =
+        payload.action === "create"
+          ? [payload.key, ...prev.keys]
+          : prev.keys.map((k) => (k.id === payload.key.id ? payload.key : k));
+      return {
+        ...prev,
+        activeKeyCount: nextKeys.length,
+        totalRemaining: nextKeys.reduce((sum, item) => sum + item.remaining, 0),
+        keys: nextKeys,
+        payments: [payload.payment, ...prev.payments],
+      };
+    });
+  }
+
+  function handleKeyRotated(updated: WalletKeyRecord) {
+    setDashboard((prev) => {
+      if (!prev) return prev;
+      const nextKeys = prev.keys.map((k) => (k.id === updated.id ? updated : k));
+      return {
+        ...prev,
+        totalRemaining: nextKeys.reduce((sum, item) => sum + item.remaining, 0),
+        keys: nextKeys,
+      };
+    });
+  }
+
+  async function handleCopyCurl(keyId: string, snippet: string) {
+    try {
+      await navigator.clipboard.writeText(snippet);
+      setCopiedCurlId(keyId);
+      window.setTimeout(() => setCopiedCurlId(null), 2000);
+    } catch {
+      setBannerError("Clipboard access denied.");
+    }
+  }
+
+  const keys = dashboard?.keys ?? [];
+  const payments = dashboard?.payments ?? [];
+  const canCreateMore = keys.length < config.maxKeysPerWallet;
+
+  const trimmedQuery = searchQuery.trim();
+  const isJwtQuery = trimmedQuery.replace(/^bearer\s+/i, "").includes(".");
+  const filteredKeys =
+    trimmedQuery && !isJwtQuery
+      ? keys.filter(
+          (k) =>
+            k.name.toLowerCase().includes(trimmedQuery.toLowerCase()) ||
+            k.keyHint.toLowerCase().includes(trimmedQuery.toLowerCase()),
+        )
+      : keys;
+
+  return (
+    <div className="dash-root">
+      <header className="dash-topbar">
+        <div className="dash-topbar-inner">
+          <nav className="dash-nav" aria-label="Primary navigation">
+            <Link href="/" className="dash-nav-link">
+              Docs
+            </Link>
+            <Link
+              href="/dashboard"
+              className="dash-nav-link is-active"
+              aria-current="page"
+            >
+              API Keys
+            </Link>
+          </nav>
+
+          <div className="dash-topbar-actions">
+            <span className="dash-net-pill">
+              <span className="dash-dot dash-dot-warning" aria-hidden="true" />
+              {config.chainName}
+            </span>
+
+            {isConnected && address ? (
+              <div className="dash-wallet-group">
+                <button
+                  type="button"
+                  className="dash-btn dash-btn-secondary dash-btn-sm dash-mono"
+                  onClick={openWalletModal}
+                >
+                  <WalletIcon size={14} />
+                  {shortAddress(address)}
+                </button>
+                <button
+                  type="button"
+                  className="dash-btn dash-btn-ghost dash-btn-sm"
+                  onClick={handleSignOut}
+                >
+                  Sign Out
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="dash-btn dash-btn-primary dash-btn-sm"
+                onClick={openWalletModal}
+              >
+                <WalletIcon size={14} />
+                Connect Wallet
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="dash-main">
+        <div className="dash-page-header">
+          <div>
+            <h1 className="dash-page-title">API Keys</h1>
+            <p className="dash-page-desc">
+              {isAuthenticated
+                ? `${formatCredits(dashboard?.totalRemaining ?? 0)} credits · ${dashboard?.activeKeyCount ?? 0}/${config.maxKeysPerWallet} keys · ${PAID_RATE_LIMIT_LABEL}`
+                : `${config.chainName} USDC · ${PAID_RATE_LIMIT_LABEL} · Role 6`}
+            </p>
+          </div>
+
+          <div className="dash-header-actions">
+            <button
+              type="button"
+              className="dash-btn dash-btn-secondary"
+              onClick={() => setPlansOpen(true)}
+            >
+              Plans
+            </button>
+            {!isConnected ? (
+              <button
+                type="button"
+                className="dash-btn dash-btn-primary"
+                onClick={openWalletModal}
+              >
+                <WalletIcon size={15} />
+                Connect Wallet
+              </button>
+            ) : !isAuthenticated ? (
+              <button
+                type="button"
+                className="dash-btn dash-btn-primary"
+                onClick={handleSignIn}
+                disabled={signingIn || loadingDashboard}
+              >
+                <KeyIcon size={15} />
+                {signingIn ? "Signing in..." : "Sign in"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="dash-btn dash-btn-primary"
+                onClick={() => openCheckout("create")}
+                disabled={!canCreateMore}
+              >
+                <PlusIcon size={15} />
+                New Key
+              </button>
+            )}
+          </div>
+        </div>
+
+        {bannerError && (
+          <div className="dash-notice dash-notice-error" role="alert">
+            <AlertIcon size={16} className="dash-notice-icon" />
+            <div>{bannerError}</div>
+          </div>
+        )}
+
+        <div className="dash-toolbar">
+          <div className="dash-tabs" role="tablist" aria-label="Dashboard view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "keys"}
+              className={`dash-tab ${activeTab === "keys" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("keys")}
+            >
+              Keys {isAuthenticated ? `(${keys.length})` : ""}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "history"}
+              className={`dash-tab ${activeTab === "history" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("history")}
+            >
+              History {isAuthenticated ? `(${payments.length})` : ""}
+            </button>
+          </div>
+
+          <form className="dash-search-form" onSubmit={handleQuotaLookup}>
+            <div className="dash-search-box">
+              <SearchIcon size={14} className="dash-search-icon" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (quotaLookup.remaining !== undefined || quotaLookup.error) {
+                    setQuotaLookup({ loading: false });
+                  }
+                }}
+                placeholder="Filter keys or paste API key to check /quota"
+                className="dash-search-input"
+                aria-label="Filter keys or check API key quota"
+              />
+            </div>
+            {isJwtQuery && (
+              <button
+                type="submit"
+                className="dash-btn dash-btn-secondary dash-btn-sm"
+                disabled={quotaLookup.loading}
+              >
+                {quotaLookup.loading ? "Checking..." : "Check Quota"}
+              </button>
+            )}
+          </form>
+        </div>
+
+        {(quotaLookup.remaining !== undefined || quotaLookup.error) && (
+          <div
+            className={`dash-notice ${quotaLookup.error ? "dash-notice-error" : "dash-notice-success"}`}
+          >
+            {quotaLookup.error ? (
+              <>
+                <AlertIcon size={16} className="dash-notice-icon" />
+                <div>{quotaLookup.error}</div>
+              </>
+            ) : (
+              <>
+                <CheckIcon size={16} className="dash-notice-icon" />
+                <div>
+                  Live quota:{" "}
+                  <strong className="dash-mono">
+                    {formatCredits(quotaLookup.remaining ?? 0)}
+                  </strong>{" "}
+                  credits remaining.
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {activeTab === "keys" ? (
+          <div className="dash-table-wrap">
+            {!isConnected ? (
+              <div className="dash-table-empty">
+                <p>Connect your wallet to view and manage your API keys.</p>
+                <div className="dash-empty-actions">
+                  <button
+                    type="button"
+                    className="dash-btn dash-btn-primary dash-btn-sm"
+                    onClick={openWalletModal}
+                  >
+                    <WalletIcon size={14} />
+                    Connect Wallet
+                  </button>
+                  <button
+                    type="button"
+                    className="dash-btn dash-btn-secondary dash-btn-sm"
+                    onClick={() => setPlansOpen(true)}
+                  >
+                    View Plans
+                  </button>
+                </div>
+              </div>
+            ) : !isAuthenticated ? (
+              <div className="dash-table-empty">
+                <p>
+                  Sign in with{" "}
+                  <code className="dash-inline-code">
+                    {shortAddress(address!)}
+                  </code>{" "}
+                  to load your keys.
+                </p>
+                <div className="dash-empty-actions">
+                  <button
+                    type="button"
+                    className="dash-btn dash-btn-primary dash-btn-sm"
+                    onClick={handleSignIn}
+                    disabled={signingIn || loadingDashboard}
+                  >
+                    <KeyIcon size={14} />
+                    {signingIn ? "Waiting for signature..." : "Sign in"}
+                  </button>
+                  <button
+                    type="button"
+                    className="dash-btn dash-btn-secondary dash-btn-sm"
+                    onClick={() => setPlansOpen(true)}
+                  >
+                    View Plans
+                  </button>
+                </div>
+              </div>
+            ) : loadingDashboard ? (
+              <div className="dash-skeleton-rows">
+                <div className="dash-skeleton-line" />
+                <div className="dash-skeleton-line" />
+              </div>
+            ) : filteredKeys.length === 0 ? (
+              <div className="dash-table-empty">
+                <p>
+                  {keys.length === 0
+                    ? "No API keys yet. Get Plus (0.1 USDC) for 200,000 requests."
+                    : "No keys match your filter."}
+                </p>
+                {keys.length === 0 && (
+                  <div className="dash-empty-actions">
+                    <button
+                      type="button"
+                      className="dash-btn dash-btn-primary dash-btn-sm"
+                      onClick={() => openCheckout("create")}
+                    >
+                      <PlusIcon size={14} />
+                      Get Plus Key
+                    </button>
+                    <button
+                      type="button"
+                      className="dash-btn dash-btn-secondary dash-btn-sm"
+                      onClick={() => setPlansOpen(true)}
+                    >
+                      View Plans
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <table className="dash-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Key</th>
+                    <th>Credits</th>
+                    <th>Created</th>
+                    <th className="dash-align-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredKeys.map((item) => {
+                    const pct = Math.min(
+                      100,
+                      Math.round((item.remaining / PLUS_PACK_CREDITS) * 100),
+                    );
+                    const isLow = item.remaining < 10_000;
+                    const isEditing = editingKeyId === item.id;
+                    const isCurlOpen = expandedCurlKeyId === item.id;
+                    const curlCmd = `curl -H "X-API-KEY: Bearer YOUR_API_KEY" ${apiBaseUrl}/profile/twitter,suji_yan`;
+
+                    return (
+                      <tr key={item.id}>
+                        <td data-label="Name">
+                          {isEditing ? (
+                            <form
+                              className="dash-rename-form"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleSaveRename(item.id);
+                              }}
+                            >
+                              <input
+                                type="text"
+                                value={editingName}
+                                maxLength={64}
+                                autoFocus
+                                onChange={(e) => setEditingName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") setEditingKeyId(null);
+                                }}
+                                className="dash-input dash-input-sm"
+                                aria-label="Edit key name"
+                              />
+                              <button
+                                type="submit"
+                                className="dash-btn dash-btn-primary dash-btn-xs"
+                                disabled={savingRename || !editingName.trim()}
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                className="dash-btn dash-btn-ghost dash-btn-xs"
+                                onClick={() => setEditingKeyId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          ) : (
+                            <div className="dash-name-cell">
+                              <strong>{item.name}</strong>
+                              <button
+                                type="button"
+                                className="dash-icon-btn dash-icon-btn-sm"
+                                aria-label={`Rename ${item.name}`}
+                                onClick={() => {
+                                  setEditingKeyId(item.id);
+                                  setEditingName(item.name);
+                                }}
+                              >
+                                <EditIcon size={13} />
+                              </button>
+                            </div>
+                          )}
+                          {isCurlOpen && (
+                            <div className="dash-inline-curl">
+                              <code>{curlCmd}</code>
+                              <button
+                                type="button"
+                                className="dash-btn dash-btn-ghost dash-btn-xs"
+                                onClick={() => handleCopyCurl(item.id, curlCmd)}
+                              >
+                                {copiedCurlId === item.id ? (
+                                  <>
+                                    <CheckIcon size={12} /> Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <CopyIcon size={12} /> Copy
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                        <td data-label="Key">
+                          <div className="dash-key-meta">
+                            <code className="dash-inline-code">
+                              {item.keyHint}
+                            </code>
+                            <span className="dash-badge">Role {item.role}</span>
+                          </div>
+                        </td>
+                        <td data-label="Credits">
+                          <div className="dash-balance-cell">
+                            <span
+                              className={`dash-mono dash-balance-num ${isLow ? "dash-text-warning" : ""}`}
+                            >
+                              {formatCredits(item.remaining)}
+                            </span>
+                            <div className="dash-progress" aria-hidden="true">
+                              <div
+                                className={`dash-progress-fill ${isLow ? "is-low" : ""}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        </td>
+                        <td data-label="Created" className="dash-muted">
+                          {formatDate(item.createdAt)}
+                        </td>
+                        <td data-label="Actions" className="dash-align-right">
+                          <div className="dash-row-actions">
+                            <button
+                              type="button"
+                              className="dash-btn dash-btn-secondary dash-btn-xs"
+                              onClick={() => openCheckout("topup", item.id)}
+                            >
+                              Top Up
+                            </button>
+                            <button
+                              type="button"
+                              className="dash-btn dash-btn-secondary dash-btn-xs"
+                              onClick={() => setRotateTarget(item)}
+                            >
+                              <RotateIcon size={12} />
+                              Rotate
+                            </button>
+                            <button
+                              type="button"
+                              className="dash-btn dash-btn-ghost dash-btn-xs"
+                              aria-expanded={isCurlOpen}
+                              onClick={() =>
+                                setExpandedCurlKeyId(
+                                  isCurlOpen ? null : item.id,
+                                )
+                              }
+                            >
+                              <TerminalIcon size={12} />
+                              Test
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        ) : (
+          <div className="dash-table-wrap">
+            {!isAuthenticated ? (
+              <div className="dash-table-empty">
+                <p>Connect and sign in with your wallet to view payments.</p>
+              </div>
+            ) : payments.length === 0 ? (
+              <div className="dash-table-empty">
+                <p>No payments yet.</p>
+              </div>
+            ) : (
+              <table className="dash-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Type</th>
+                    <th>Key</th>
+                    <th>Amount</th>
+                    <th>Credits</th>
+                    <th className="dash-align-right">Tx</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {payments.map((payment) => (
+                    <tr key={payment.orderId}>
+                      <td data-label="Time" className="dash-muted">
+                        {formatDateTime(payment.createdAt)}
+                      </td>
+                      <td data-label="Type">
+                        <span className="dash-badge">
+                          {payment.action === "create" ? "New Key" : "Top Up"}
+                        </span>
+                      </td>
+                      <td data-label="Key">
+                        <strong>{payment.keyName}</strong>
+                      </td>
+                      <td data-label="Amount" className="dash-mono">
+                        {formatUsdcRaw(payment.amountRaw)} USDC
+                      </td>
+                      <td
+                        data-label="Credits"
+                        className="dash-mono dash-text-success"
+                      >
+                        +{formatCredits(payment.credits)}
+                      </td>
+                      <td data-label="Tx" className="dash-align-right">
+                        <a
+                          href={`${config.explorerUrl}/tx/${payment.txHash}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="dash-link dash-mono"
+                        >
+                          {shortAddress(payment.txHash)}{" "}
+                          <ExternalLinkIcon size={12} />
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+      </main>
+
+      <PlansModal
+        open={plansOpen}
+        config={config}
+        isConnected={isConnected}
+        isAuthenticated={isAuthenticated}
+        canCreateMore={canCreateMore}
+        hasExistingKeys={keys.length > 0}
+        onClose={closePlansModal}
+        onSelectCreate={() => openCheckout("create")}
+        onSelectTopUp={() => openCheckout("topup", keys[0]?.id)}
+      />
+
+      <PaymentModal
+        open={paymentModal.open}
+        initialMode={paymentModal.mode}
+        initialKeyId={paymentModal.keyId}
+        config={config}
+        keys={keys}
+        apiBaseUrl={apiBaseUrl}
+        onClose={() => setPaymentModal((prev) => ({ ...prev, open: false }))}
+        onSuccess={handlePaymentSuccess}
+      />
+
+      <RotateKeyModal
+        targetKey={rotateTarget}
+        apiBaseUrl={apiBaseUrl}
+        onClose={() => setRotateTarget(null)}
+        onRotated={handleKeyRotated}
+      />
+    </div>
+  );
+}

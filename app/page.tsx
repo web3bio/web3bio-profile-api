@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { Metadata } from "next";
 import Image from "next/image";
+import Link from "next/link";
 import Script from "next/script";
 import { BASE_URL } from "../utils/utils";
 import CodeBlock from "@/components/CodeBlock";
@@ -85,10 +86,24 @@ export default async function Home() {
     <div>
       <main className="web3bio-container p-4 mt-4 mb-4">
         <div className="container grid-md">
-          <h1 className="h2 mt-4 pt-4">
-            <strong className="text-bold">Web3.bio Profile API</strong>
-          </h1>
-          <h2 className="h6 text-gray mb-4 pb-4">
+          <div
+            className="mt-4 pt-4"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              flexWrap: "wrap",
+            }}
+          >
+            <h1 className="h2" style={{ margin: 0 }}>
+              <strong className="text-bold">Web3.bio Profile API</strong>
+            </h1>
+            <Link href="/dashboard" className="docs-dashboard-cta">
+              Dashboard
+            </Link>
+          </div>
+          <h2 className="h6 text-gray mb-4 pb-4" style={{ marginTop: "0.35rem" }}>
             Universal Identity & Domain Resolver API for Ethereum, ENS
             Ecosystem, Lens, Farcaster, and Solana.
           </h2>
