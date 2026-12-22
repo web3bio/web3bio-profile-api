@@ -29,9 +29,12 @@ export const expectPaidJsonCase = async (testCase) => {
   const { PAID_TEST_BASE_URL: local, PAID_TEST_API_KEY: key } = process.env;
   if (!local) return expectJsonCase(testCase);
 
+  const deniedStatus = testCase.deniedStatus ?? (
+    /^\/(?:api\/)?(?:profile|ns)(?:\/|$)/i.test(testCase.path) ? 401 : 403
+  );
   await expectJsonCase({
     path: testCase.path,
-    expectedStatus: 403,
+    expectedStatus: deniedStatus,
     assertJson: (json, res) => {
       expect(res.headers.get("X-Quota-Remaining")).toBe("0");
       expect(json.message).toBe("API key required");

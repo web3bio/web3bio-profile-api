@@ -1,6 +1,11 @@
 import { base64url, jwtVerify } from "jose";
 import { createHash } from "node:crypto";
 import openNextHandler from "./.open-next/worker.js";
+import {
+  getBearerToken,
+  isTrustedOrigin,
+  requiresProfileNsApiKey,
+} from "./utils/auth";
 import { withLogging } from "./utils/logger";
 import { extractClientIp } from "./utils/ip";
 import { workerCacheKey } from "./utils/cloudflare-cache";
@@ -20,7 +25,6 @@ const CACHEABLE_API_PATHS = new Set([
   "/refresh",
 ]);
 
-const TRUSTED_HOST = "web3.bio";
 const STATIC_PATHS = new Set([
   "/favicon.ico", "/favicon.svg", "/robots.txt", "/llms.txt", "/opengraph-image.jpg",
 ]);
@@ -45,26 +49,6 @@ function isCacheableApiPath(pathname) {
   return CACHEABLE_API_PATHS.has(topLevelPath);
 }
 
-function isHostTrusted(host) {
-  if (!host) return false;
-  return host === TRUSTED_HOST || host.endsWith(`.${TRUSTED_HOST}`);
-}
-
-function isTrustedOrigin(request) {
-  const origin = request.headers.get("origin");
-  const referer = request.headers.get("referer");
-
-  if (!origin && !referer) return false;
-
-  try {
-    const originHost = origin ? new URL(origin).host : null;
-    const refererHost = referer ? new URL(referer).host : null;
-    return isHostTrusted(originHost) || isHostTrusted(refererHost);
-  } catch {
-    return false;
-  }
-}
-
 async function verifyAuth(token, env) {
   if (!env.JWT_KEY) return null;
   try {
@@ -83,6 +67,10 @@ function jsonResponse(status, payload, extraHeaders = {}) {
     status,
     headers: { ...CORS_HEADERS, "Cache-Control": "no-store", ...extraHeaders },
   });
+}
+
+function unauthorized(message) {
+  return jsonResponse(401, { error: "Unauthorized", message });
 }
 
 function forbidden(message) {
@@ -154,11 +142,12 @@ function getTTL(pathname) {
 }
 
 function getRequiredRole(pathname) {
-  if (/^\/profile\/web2\/[^/]+$/.test(pathname)) {
+  const normalized = pathname.replace(/\/+/g, "/");
+  if (/^\/profile\/web2(?:\/|$)/i.test(normalized)) {
     return MIN_ROLE_RESTRICTED;
   }
   for (const [path, minRole] of Object.entries(PATH_MIN_ROLE)) {
-    if (pathname === path || pathname.startsWith(path + "/")) return minRole;
+    if (normalized === path || normalized.startsWith(path + "/")) return minRole;
   }
   return null;
 }
@@ -207,14 +196,18 @@ function clientResponse(response, remaining, restricted = false) {
   return result;
 }
 
-async function serveData(request, env, ctx, pathname, claims) {
+async function serveData(request, env, ctx, pathname, claims, requiresKey) {
   if (request.method === "OPTIONS") return preflight();
-  if (!isCacheableApiPath(pathname)) return openNextHandler.fetch(request, env, ctx);
+  if (!isCacheableApiPath(pathname) && !requiresKey) {
+    return openNextHandler.fetch(request, env, ctx);
+  }
 
   const trustedOrigin = isTrustedOrigin(request);
   const requiredRole = getRequiredRole(pathname);
   if (isRefreshPath(pathname)) {
     if (!claims) return forbidden("API key required");
+  } else if (requiresKey && !trustedOrigin && !claims) {
+    return unauthorized("API key required");
   } else if (requiredRole !== null && !trustedOrigin) {
     if (!claims) return forbidden("API key required");
     const role = Number(claims.role);
@@ -275,14 +268,18 @@ async function serveData(request, env, ctx, pathname, claims) {
   return response;
 }
 
-async function serveAnonymous(request, env, ctx, path, remaining) {
+async function serveAnonymous(request, env, ctx, path, requiresKey, remaining) {
   if (request.headers.has("x-api-key")) {
     const headers = new Headers(request.headers);
     headers.delete("x-api-key");
     request = new Request(request, { headers });
   }
-  const response = await serveData(request, env, ctx, path, null);
-  return clientResponse(response, remaining, getRequiredRole(path) !== null);
+  const response = await serveData(request, env, ctx, path, null, requiresKey);
+  return clientResponse(
+    response,
+    remaining,
+    requiresKey || getRequiredRole(path) !== null,
+  );
 }
 
 // Match the public route and its native Next.js /api alias using the same policy.
@@ -314,19 +311,19 @@ const handler = {
       request = new Request(url, request);
     }
 
-    const suppliedKey = request.headers.get("x-api-key");
-    if (request.method === "OPTIONS" && (!suppliedKey || balanceOnly)) return preflight();
+    const requiresKey = requiresProfileNsApiKey(url.pathname);
+    const token = getBearerToken(request.headers.get("x-api-key")?.trim()).trim();
+    if (request.method === "OPTIONS" && (!token || balanceOnly)) return preflight();
     if (balanceOnly && request.method !== "GET") {
       return jsonResponse(405, { error: "Method not allowed" }, { Allow: "GET, OPTIONS" });
     }
-    if (!suppliedKey) {
+    if (!token) {
       if (balanceOnly) {
         return await allowAnonymous(env, clientIp) ? forbidden("API key required") : rateLimited();
       }
-      return serveAnonymous(request, env, ctx, path);
+      return serveAnonymous(request, env, ctx, path, requiresKey);
     }
 
-    const token = suppliedKey.replace(/^Bearer /, "");
     const claims = await verifyAuth(token, env);
     if (!claims) return forbidden("Invalid API token");
 
@@ -346,10 +343,10 @@ const handler = {
         return clientResponse(limited ? rateLimited() : jsonResponse(200, { remaining }), remaining);
       }
       if (!remaining) {
-        return await serveAnonymous(request, env, ctx, path, 0);
+        return await serveAnonymous(request, env, ctx, path, requiresKey, 0);
       }
 
-      response = await serveData(request, env, ctx, path, claims);
+      response = await serveData(request, env, ctx, path, claims, requiresKey);
     } catch (error) {
       console.error("[Worker]", error);
       return unavailable();

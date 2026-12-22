@@ -1,12 +1,12 @@
-"use client";
-
-import { useEffect, useRef } from "react";
 import hljs from "highlight.js/lib/core";
 import json from "highlight.js/lib/languages/json";
 import bash from "highlight.js/lib/languages/bash";
 
 hljs.registerLanguage("json", json);
 hljs.registerLanguage("bash", bash);
+
+const MAX_CACHE_ENTRIES = 64;
+const highlightCache = new Map<string, string>();
 
 interface CodeBlockProps {
   code: string;
@@ -32,18 +32,29 @@ function dedent(str: string): string {
     .join("\n");
 }
 
-export default function CodeBlock({ code, language = "json" }: CodeBlockProps) {
-  const codeRef = useRef<HTMLElement>(null);
+function highlightCode(code: string, language: "json" | "bash"): string {
+  const key = `${language}\0${code}`;
+  const cached = highlightCache.get(key);
+  if (cached !== undefined) return cached;
 
-  useEffect(() => {
-    if (codeRef.current) hljs.highlightElement(codeRef.current);
-  }, [code]);
+  const html = hljs.highlight(dedent(code), { language }).value;
+  if (highlightCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = highlightCache.keys().next().value;
+    if (oldestKey !== undefined) highlightCache.delete(oldestKey);
+  }
+  highlightCache.set(key, html);
+  return html;
+}
+
+export default function CodeBlock({ code, language = "json" }: CodeBlockProps) {
+  const html = highlightCode(code, language);
 
   return (
     <pre className="code">
-      <code ref={codeRef} className={`language-${language}`}>
-        {dedent(code)}
-      </code>
+      <code
+        className={`hljs language-${language}`}
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
     </pre>
   );
 }

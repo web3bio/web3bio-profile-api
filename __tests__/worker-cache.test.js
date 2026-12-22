@@ -227,9 +227,29 @@ describe("Worker API", () => {
     expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
     expect(cache.match).not.toHaveBeenCalled();
     expect(openNextHandler.fetch).not.toHaveBeenCalled();
+
     const denied = await request("/profile/web2/alice.eth");
-    expect(denied.status).toBe(403);
+    expect(denied.status).toBe(401);
     expect(denied.headers.get("access-control-allow-origin")).toBe("*");
+    expect(await denied.json()).toEqual({
+      error: "Unauthorized",
+      message: "API key required",
+    });
+
+    for (const web2Path of [
+      "/profile/web2/alice.eth",
+      "/profile/web2/alice.eth/",
+      "/profile/web2//alice.eth",
+      "/profile//web2/alice.eth",
+    ]) {
+      jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
+      const lowRole = await request(web2Path, paid);
+      expect(lowRole.status).toBe(403);
+      expect(lowRole.headers.get("X-Quota-Remaining")).toBe("10");
+    }
+
+    const apiAliasMissingKey = await request("/api/profile/twitter,suji_yan");
+    expect(apiAliasMissingKey.status).toBe(401);
   });
 
   it("returns readable rate-limit errors and a retry delay for AI clients", async () => {
@@ -257,6 +277,76 @@ describe("Worker API", () => {
     expect(response.status).toBe(403);
     expect(cache.match).toHaveBeenCalledTimes(1);
     expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "/profile/twitter,suji_yan",
+    "/ns/dwr.twitter",
+    "/profile/unstoppabledomains/brad.crypto",
+    "/ns/unstoppabledomains/brad.crypto",
+    "/profile/batch/%5B%22ens%2Calice.eth%22%5D",
+    "/ns/batch/%5B%22ens%2Calice.eth%22%5D",
+    "/ns/batch/universal/%5B%22ens%2Calice.eth%22%5D",
+    "/api/profile/twitter,suji_yan",
+  ])("requires funded x-api-key (401) ahead of cache and rate limits for %s unless trustedOrigin", async (path) => {
+    const authed = await request(path, paid);
+    expect(authed.status).toBe(200);
+    expect(authed.headers.get("cache-control")).toBe("no-store");
+    expect(authed.headers.get("X-Quota-Remaining")).toBe("9");
+
+    const d1CallsAfterAuthed = env.QUOTA_DB.batch.mock.calls.length;
+    const verifyCallsAfterAuthed = jwtVerify.mock.calls.length;
+
+    const missingKey = await request(path);
+    expect(missingKey.status).toBe(401);
+    expect(missingKey.headers.get("cache-control")).toBe("no-store");
+    expect(missingKey.headers.get("access-control-allow-origin")).toBe("*");
+    expect(missingKey.headers.has("X-Quota-Remaining")).toBe(false);
+    expect(await missingKey.json()).toEqual({
+      error: "Unauthorized",
+      message: "API key required",
+    });
+
+    const blankBearer = await request(path, { headers: { "x-api-key": "Bearer   " } });
+    expect(blankBearer.status).toBe(401);
+    expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
+    expect(env.QUOTA_DB.batch).toHaveBeenCalledTimes(d1CallsAfterAuthed);
+    expect(jwtVerify).toHaveBeenCalledTimes(verifyCallsAfterAuthed);
+    expect(cache.match).toHaveBeenCalledTimes(1);
+    expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
+
+    const unfunded = await request(path, { headers: { "x-api-key": "zero-balance" } });
+    expect(unfunded.status).toBe(401);
+    expect(unfunded.headers.get("X-Quota-Remaining")).toBe("0");
+    expect(unfunded.headers.get("Access-Control-Expose-Headers")).toContain("X-Quota-Remaining");
+    expect(unfunded.headers.get("cache-control")).toBe("no-store");
+    expect(await unfunded.json()).toEqual({
+      error: "Unauthorized",
+      message: "API key required",
+    });
+    expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
+    expect(cache.match).toHaveBeenCalledTimes(1);
+
+    const trusted = await request(path, {
+      headers: { referer: "https://web3.bio/suji_yan" },
+    });
+    expect(trusted.status).toBe(200);
+    expect(trusted.headers.get("x-cache-hit")).toBe("HIT");
+    expect(trusted.headers.get("cache-control")).toBe("no-store");
+    expect(trusted.headers.has("X-Quota-Remaining")).toBe(false);
+
+    jwtVerify.mockRejectedValueOnce(new Error("invalid"));
+    const invalidKey = await request(path, {
+      headers: { "x-api-key": "invalid" },
+    });
+    expect(invalidKey.status).toBe(403);
+  });
+
+  it("keeps case-sensitive Solana addresses allowlisted without an API key", async () => {
+    for (const path of [`/profile/${solana}`, `/api/ns/${solana}`]) {
+      const response = await request(path);
+      expect(response.status).toBe(200);
+    }
   });
 
   it("reuses restricted data at the edge and keeps the trusted-origin response private downstream", async () => {
@@ -298,12 +388,18 @@ describe("Worker API", () => {
     const first = await request(path, paid);
     const second = await request(path, { headers: { "x-api-key": "second" } });
     const again = await request(path, paid);
+    const trusted = await request(path, { headers: { origin: "https://web3.bio" } });
     const anonymous = await request(path);
-    expect([first, second, again, anonymous].map(r => r.headers.get("X-Quota-Remaining")))
+    expect([first, second, again, trusted].map(r => r.headers.get("X-Quota-Remaining")))
       .toEqual(["9", "2", "8", null]);
     expect(again.headers.get("X-CACHE-HIT")).toBe("HIT");
     expect(again.headers.get("Access-Control-Expose-Headers")).toContain("X-Quota-Remaining");
     expect(again.headers.get("Cache-Control")).toBe("no-store");
+    expect(trusted.status).toBe(200);
+    expect(trusted.headers.get("X-CACHE-HIT")).toBe("HIT");
+    expect(trusted.headers.get("Cache-Control")).toBe("no-store");
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.has("X-Quota-Remaining")).toBe(false);
     expect((await cache.match(workerCacheKey(origin + path))).headers.has("X-Quota-Remaining")).toBe(false);
     expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
   });
@@ -436,16 +532,20 @@ describe("Worker API", () => {
   });
 
   it("treats an empty API key as an anonymous request", async () => {
+    for (const value of ["", "   ", "Bearer   "]) {
+      const empty = { headers: { "x-api-key": value } };
+      const response = await request("/profile/alice.eth", empty);
+      expect(response.status).toBe(200);
+      expect(response.headers.has("X-Quota-Remaining")).toBe(false);
+      expect(openNextHandler.fetch.mock.lastCall[0].headers.has("x-api-key")).toBe(false);
+      expect((await request("/wallet/alice.eth", empty)).status).toBe(403);
+      expect((await request("/profile/twitter,suji_yan", empty)).status).toBe(401);
+      expect((await request("/profile/alice.eth", { ...empty, method: "OPTIONS" })).status).toBe(204);
+    }
     const empty = { headers: { "x-api-key": "" } };
-    const response = await request("/profile/alice.eth", empty);
-    expect(response.status).toBe(200);
-    expect(response.headers.has("X-Quota-Remaining")).toBe(false);
-    expect(openNextHandler.fetch.mock.lastCall[0].headers.has("x-api-key")).toBe(false);
-    expect((await request("/wallet/alice.eth", empty)).status).toBe(403);
     env.API_RATE_LIMIT.limit.mockResolvedValue({ success: false });
     expect((await request("/quota", empty)).status).toBe(429);
     expect((await request("/profile/alice.eth", empty)).status).toBe(429);
-    expect((await request("/profile/alice.eth", { ...empty, method: "OPTIONS" })).status).toBe(204);
     expect(env.QUOTA_DB.batch).not.toHaveBeenCalled();
     expect(jwtVerify).not.toHaveBeenCalled();
   });

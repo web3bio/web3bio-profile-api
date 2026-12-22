@@ -1,4 +1,4 @@
-import { expectJsonCase } from "../helpers/api-assertions";
+import { expectPaidJsonCase } from "../helpers/api-assertions";
 
 describe("Test For Batch Query", () => {
   const getIds = [
@@ -14,7 +14,7 @@ describe("Test For Batch Query", () => {
   ];
 
   it("It should respond 200 for Batch Query GET", async () => {
-    await expectJsonCase({
+    await expectPaidJsonCase({
       path: `/profile/batch/${encodeURIComponent(JSON.stringify(getIds))}`,
       assertJson: (json) => {
         expect(json.length).toBe(getIds.length);

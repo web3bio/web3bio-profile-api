@@ -59,7 +59,7 @@ try {
   const worker = server.getWorker();
   await worker.applyD1Migrations("QUOTA_DB");
   const { QUOTA_DB: db } = await worker.getEnv();
-  const credits = 6; // Four wallet and two Web2 requests.
+  const credits = 24; // 4 wallet, 2 profile/web2, 9 ns web2, 2 batch, 3 gated universal profile, 4 key-guard E2E.
   await db.prepare("INSERT INTO topups (order_id, key_hash, credits) VALUES ('ci', ?, ?)").bind(keyHash, credits).run();
 
   const args = process.argv.slice(2);
