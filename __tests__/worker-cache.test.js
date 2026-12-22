@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { jwtVerify } from "jose";
 import openNextHandler from "../.open-next/worker.js";
 import worker from "../worker";
@@ -6,20 +10,58 @@ import {
   workerCacheKey,
 } from "../utils/cloudflare-cache";
 
-jest.mock("jose", () => ({ jwtVerify: jest.fn() }));
+jest.mock("jose", () => ({ ...jest.requireActual("jose"), jwtVerify: jest.fn() }));
 jest.mock(
   "../.open-next/worker.js",
   () => ({ __esModule: true, default: { fetch: jest.fn() } }),
   { virtual: true },
 );
 
-describe("Worker response caching", () => {
+const migrationDir = join(__dirname, "../migrations");
+const migrations = readdirSync(migrationDir).filter(name => name.endsWith(".sql")).sort()
+  .map(name => readFileSync(join(migrationDir, name), "utf8")).join("\n");
+
+function localD1(db) {
+  return {
+    prepare: (sql) => ({
+      sql,
+      bind: (...args) => ({
+        sql, args,
+        first: async column => db.prepare(sql).get(...args)?.[column] ?? null,
+      }),
+    }),
+    batch: jest.fn(async (statements) => {
+      db.exec("BEGIN");
+      try {
+        const results = statements.map(({ sql, args = [] }) => {
+          const statement = db.prepare(sql);
+          if (statement.columns().length) return { results: statement.all(...args) };
+          return { results: [], meta: statement.run(...args) };
+        });
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }),
+  };
+}
+
+describe("Worker API", () => {
   const origin = "https://api.web3.bio";
   const solana = "4JBz4tAKgAmxjDPHHi9HRLj14RsCQJyuCkCFKnpz7B9s";
   const originalCaches = Object.getOwnPropertyDescriptor(globalThis, "caches");
   let cache;
   let env;
   let pending;
+  let db;
+  const paid = { headers: { "x-api-key": "Bearer valid" } };
+  const keyId = (token) => createHash("sha256").update(token).digest("hex");
+  function topup(token, credits, order = token + "-order") {
+    db.prepare("INSERT INTO topups (order_id, key_hash, credits) VALUES (?, ?, ?)")
+      .run(order, keyId(token), credits);
+  }
 
   const request = async (path, init) => {
     const response = await worker.fetch(new Request(origin + path, init), env, {
@@ -42,7 +84,16 @@ describe("Worker response caching", () => {
       configurable: true,
       value: { default: cache },
     });
-    env = { API_RATE_LIMIT: { limit: jest.fn(async () => ({ success: true })) } };
+    db = new DatabaseSync(":memory:");
+    db.function("unixepoch", { varargs: true }, () => Date.now() / 1000);
+    db.exec(migrations);
+    env = {
+      JWT_KEY: "test-secret",
+      PAID_REQUESTS_PER_10_SECONDS: 50,
+      API_RATE_LIMIT: { limit: jest.fn(async () => ({ success: true })) },
+      QUOTA_DB: localD1(db),
+    };
+    topup("valid", 10);
     jwtVerify.mockResolvedValue({ payload: { role: 8 } });
     openNextHandler.fetch.mockImplementation(async () =>
       Response.json(
@@ -50,6 +101,10 @@ describe("Worker response caching", () => {
         { headers: { "x-request-platform": "ens", Vary: "Origin" } },
       ),
     );
+  });
+
+  afterEach(() => {
+    db.close();
   });
 
   afterAll(() => {
@@ -66,7 +121,7 @@ describe("Worker response caching", () => {
     expect(await second.json()).toEqual(await first.json());
     expect(second.headers.get("x-cache-hit")).toBe("HIT");
     expect(second.headers.get("x-request-platform")).toBe("ens");
-    expect(second.headers.get("vary")).toBe("Origin, Accept-Encoding");
+    expect(second.headers.get("vary")).toBe("Origin, Accept-Encoding, X-API-Key");
     expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -172,6 +227,7 @@ describe("Worker response caching", () => {
     expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
     expect(cache.match).not.toHaveBeenCalled();
     expect(openNextHandler.fetch).not.toHaveBeenCalled();
+
     const denied = await request("/profile/web2/alice.eth");
     expect(denied.status).toBe(401);
     expect(denied.headers.get("access-control-allow-origin")).toBe("*");
@@ -179,21 +235,19 @@ describe("Worker response caching", () => {
       error: "Unauthorized",
       message: "API key required",
     });
-    jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
-    const lowRole = await request("/profile/web2/alice.eth", {
-      headers: { "x-api-key": "valid-low-role" },
-    });
-    expect(lowRole.status).toBe(403);
-    jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
-    const lowRoleTrailingSlash = await request("/profile/web2/alice.eth/", {
-      headers: { "x-api-key": "valid-low-role" },
-    });
-    expect(lowRoleTrailingSlash.status).toBe(403);
-    jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
-    const lowRoleDoubleSlash = await request("/profile/web2//alice.eth", {
-      headers: { "x-api-key": "valid-low-role" },
-    });
-    expect(lowRoleDoubleSlash.status).toBe(403);
+
+    for (const web2Path of [
+      "/profile/web2/alice.eth",
+      "/profile/web2/alice.eth/",
+      "/profile/web2//alice.eth",
+      "/profile//web2/alice.eth",
+    ]) {
+      jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
+      const lowRole = await request(web2Path, paid);
+      expect(lowRole.status).toBe(403);
+      expect(lowRole.headers.get("X-Quota-Remaining")).toBe("10");
+    }
+
     const apiAliasMissingKey = await request("/api/profile/twitter,suji_yan");
     expect(apiAliasMissingKey.status).toBe(401);
   });
@@ -233,37 +287,87 @@ describe("Worker response caching", () => {
     "/profile/batch/%5B%22ens%2Calice.eth%22%5D",
     "/ns/batch/%5B%22ens%2Calice.eth%22%5D",
     "/ns/batch/universal/%5B%22ens%2Calice.eth%22%5D",
-  ])("requires x-api-key (401) ahead of cache and rate limits for %s unless trustedOrigin", async (path) => {
-    const authed = await request(path, { headers: { "x-api-key": "valid" } });
+    "/api/profile/twitter,suji_yan",
+  ])("requires funded x-api-key (401) ahead of cache and rate limits for %s unless trustedOrigin", async (path) => {
+    const authed = await request(path, paid);
     expect(authed.status).toBe(200);
-    expect(authed.headers.get("cache-control")).toMatch(/^private,/);
-    expect(authed.headers.get("cache-control")).not.toContain("s-maxage=");
+    expect(authed.headers.get("cache-control")).toBe("no-store");
+    expect(authed.headers.get("X-Quota-Remaining")).toBe("9");
+
+    const d1CallsAfterAuthed = env.QUOTA_DB.batch.mock.calls.length;
+    const verifyCallsAfterAuthed = jwtVerify.mock.calls.length;
 
     const missingKey = await request(path);
     expect(missingKey.status).toBe(401);
     expect(missingKey.headers.get("cache-control")).toBe("no-store");
     expect(missingKey.headers.get("access-control-allow-origin")).toBe("*");
+    expect(missingKey.headers.has("X-Quota-Remaining")).toBe(false);
     expect(await missingKey.json()).toEqual({
+      error: "Unauthorized",
+      message: "API key required",
+    });
+
+    const blankBearer = await request(path, { headers: { "x-api-key": "Bearer   " } });
+    expect(blankBearer.status).toBe(401);
+    expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
+    expect(env.QUOTA_DB.batch).toHaveBeenCalledTimes(d1CallsAfterAuthed);
+    expect(jwtVerify).toHaveBeenCalledTimes(verifyCallsAfterAuthed);
+    expect(cache.match).toHaveBeenCalledTimes(1);
+    expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
+
+    const unfunded = await request(path, { headers: { "x-api-key": "zero-balance" } });
+    expect(unfunded.status).toBe(401);
+    expect(unfunded.headers.get("X-Quota-Remaining")).toBe("0");
+    expect(unfunded.headers.get("Access-Control-Expose-Headers")).toContain("X-Quota-Remaining");
+    expect(unfunded.headers.get("cache-control")).toBe("no-store");
+    expect(await unfunded.json()).toEqual({
       error: "Unauthorized",
       message: "API key required",
     });
     expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
     expect(cache.match).toHaveBeenCalledTimes(1);
-    expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
 
     const trusted = await request(path, {
       headers: { referer: "https://web3.bio/suji_yan" },
     });
     expect(trusted.status).toBe(200);
     expect(trusted.headers.get("x-cache-hit")).toBe("HIT");
-    expect(trusted.headers.get("cache-control")).toMatch(/^private,/);
-    expect(trusted.headers.get("cache-control")).not.toContain("s-maxage=");
+    expect(trusted.headers.get("cache-control")).toBe("no-store");
+    expect(trusted.headers.has("X-Quota-Remaining")).toBe(false);
 
     jwtVerify.mockRejectedValueOnce(new Error("invalid"));
     const invalidKey = await request(path, {
       headers: { "x-api-key": "invalid" },
     });
     expect(invalidKey.status).toBe(403);
+  });
+
+  it("keeps case-sensitive Solana addresses allowlisted without an API key", async () => {
+    for (const path of [`/profile/${solana}`, `/api/ns/${solana}`]) {
+      const response = await request(path);
+      expect(response.status).toBe(200);
+    }
+  });
+
+  it("reuses restricted data at the edge and keeps the trusted-origin response private downstream", async () => {
+    await request("/wallet/alice.eth", paid);
+    const trusted = await request("/wallet/alice.eth", { headers: { origin: "https://web3.bio" } });
+    expect(trusted.headers.get("X-CACHE-HIT")).toBe("HIT");
+    expect(trusted.headers.get("Cache-Control")).toBe("no-store");
+    expect(trusted.headers.has("X-Quota-Remaining")).toBe(false);
+    expect((await request("/wallet/alice.eth")).status).toBe(403);
+  });
+
+  it("locates an issued key by its hash for raw and Bearer headers", async () => {
+    const jose = jest.requireActual("jose");
+    const token = await new jose.SignJWT({ role: 8 }).setProtectedHeader({ alg: "HS256" })
+      .sign(new TextEncoder().encode(env.JWT_KEY));
+    jwtVerify.mockImplementation(jose.jwtVerify);
+    topup(token, 3);
+    for (const header of [token, "Bearer " + token]) {
+      expect(await (await request("/quota", { headers: { "x-api-key": header } })).json())
+        .toEqual({ remaining: 3 });
+    }
   });
 
   it("still rejects invalid tokens and rate-limited requests on cache hits", async () => {
@@ -276,6 +380,299 @@ describe("Worker response caching", () => {
     env.API_RATE_LIMIT.limit.mockResolvedValueOnce({ success: false });
     expect((await request("/profile/alice.eth")).status).toBe(429);
     expect(cache.match).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares cached data across keys and settles each caller's own balance", async () => {
+    const path = "/profile/batch/" + encodeURIComponent(JSON.stringify(Array.from({ length: 10 }, (_, i) => `ens,user${i}.eth`)));
+    topup("second", 3);
+    const first = await request(path, paid);
+    const second = await request(path, { headers: { "x-api-key": "second" } });
+    const again = await request(path, paid);
+    const trusted = await request(path, { headers: { origin: "https://web3.bio" } });
+    const anonymous = await request(path);
+    expect([first, second, again, trusted].map(r => r.headers.get("X-Quota-Remaining")))
+      .toEqual(["9", "2", "8", null]);
+    expect(again.headers.get("X-CACHE-HIT")).toBe("HIT");
+    expect(again.headers.get("Access-Control-Expose-Headers")).toContain("X-Quota-Remaining");
+    expect(again.headers.get("Cache-Control")).toBe("no-store");
+    expect(trusted.status).toBe(200);
+    expect(trusted.headers.get("X-CACHE-HIT")).toBe("HIT");
+    expect(trusted.headers.get("Cache-Control")).toBe("no-store");
+    expect(anonymous.status).toBe(401);
+    expect(anonymous.headers.has("X-Quota-Remaining")).toBe(false);
+    expect((await cache.match(workerCacheKey(origin + path))).headers.has("X-Quota-Remaining")).toBe(false);
+    expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[200, 9], [204, 9], [404, 9], [307, 10], [400, 10], [403, 10], [429, 10], [502, 10]])(
+    "settles HTTP %i to a balance of %i", async (status, remaining) => {
+      openNextHandler.fetch.mockResolvedValue(new Response(null, { status }));
+      const response = await request("/ns/alice.eth", paid);
+      expect(response.status).toBe(status);
+      expect(response.headers.get("X-Quota-Remaining")).toBe(String(remaining));
+      expect(await (await request("/quota", paid)).json()).toEqual({ remaining });
+    },
+  );
+
+  it("admits overlapping requests on the last credit and downgrades after it is spent", async () => {
+    topup("last", 1);
+    const init = { headers: { "x-api-key": "last" } };
+    const { promise: entered, resolve: started } = Promise.withResolvers();
+    const { promise: data, resolve: finish } = Promise.withResolvers();
+    openNextHandler.fetch.mockImplementationOnce(() => { started(); return data; });
+    const first = request("/wallet/first.eth", init);
+    await entered;
+    try {
+      expect(await (await request("/quota", init)).json()).toEqual({ remaining: 1 });
+      const second = await request("/api/wallet/second.eth", init);
+      expect(second.status).toBe(200);
+      expect(second.headers.get("X-Quota-Remaining")).toBe("0");
+      expect((await request("/wallet/third.eth", init)).status).toBe(403);
+    } finally {
+      finish(Response.json({ wallet: true }));
+    }
+    const response = await first;
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Quota-Remaining")).toBe("0");
+    expect(await (await request("/quota", init)).json()).toEqual({ remaining: 0 });
+    const ordinary = await request("/profile/alice.eth", init);
+    expect(ordinary.status).toBe(200);
+    expect(openNextHandler.fetch.mock.lastCall[0].headers.has("x-api-key")).toBe(false);
+  });
+
+  it("shares a rolling 50-call limit with free balance reads, before route permissions", async () => {
+    const start = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      for (let i = 0; i < 49; i++) {
+        expect(await (await request("/quota", paid)).json()).toEqual({ remaining: 10 });
+      }
+      jwtVerify.mockResolvedValue({ payload: { role: 1 } });
+      const forbidden = await request("/profile/web2/alice.eth", paid);
+      expect(forbidden.status).toBe(403);
+      expect(forbidden.headers.get("X-Quota-Remaining")).toBe("10");
+      clock.mockReturnValue(start + 9999);
+      const limited = await request("/wallet/alice.eth", paid);
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("Retry-After")).toBe("1");
+      expect((await request("/quota", paid)).status).toBe(429);
+      topup("second", 2);
+      expect(await (await request("/quota", { headers: { "x-api-key": "second" } })).json())
+        .toEqual({ remaining: 2 });
+      clock.mockReturnValue(start + 10_000);
+      expect(await (await request("/quota", paid)).json()).toEqual({ remaining: 10 });
+      expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
+      expect(openNextHandler.fetch).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("charges a slow response after its rate window has expired", async () => {
+    const start = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+    const { promise: entered, resolve: started } = Promise.withResolvers();
+    const { promise: body, resolve: finish } = Promise.withResolvers();
+    openNextHandler.fetch.mockImplementationOnce(() => { started(); return body; });
+    const slow = request("/wallet/slow.eth", paid);
+    try {
+      await entered;
+      clock.mockReturnValue(start + 70_000);
+      expect(await (await request("/quota", paid)).json()).toEqual({ remaining: 10 });
+      finish(Response.json({ wallet: true }));
+      expect((await slow).headers.get("X-Quota-Remaining")).toBe("9");
+    } finally {
+      finish();
+      clock.mockRestore();
+    }
+  });
+
+  it("applies the anonymous IP limit to unfunded lookups and funds an existing key by order", async () => {
+    const init = { headers: { "x-api-key": "legacy", "cf-connecting-ip": "192.0.2.1" } };
+    expect((await request("/quota")).status).toBe(403);
+    expect(env.QUOTA_DB.batch).not.toHaveBeenCalled();
+    expect(await (await request("/quota", init)).json()).toEqual({ remaining: 0 });
+    expect(db.prepare("SELECT count(*) AS n FROM quota_requests").get().n).toBe(0);
+    env.API_RATE_LIMIT.limit.mockResolvedValue({ success: false });
+    expect((await request("/quota", init)).status).toBe(429);
+    expect(env.API_RATE_LIMIT.limit).toHaveBeenLastCalledWith({ key: "192.0.2.1" });
+    topup("legacy", 5);
+    topup("legacy", 5);
+    expect(await (await request("/api/quota", init)).json()).toEqual({ remaining: 5 });
+    expect((await request("/api/refresh/ens,alice.eth", init)).headers.get("X-Quota-Remaining")).toBe("4");
+    expect(new URL(openNextHandler.fetch.mock.lastCall[0].url).pathname).toBe("/refresh/ens,alice.eth");
+    jwtVerify.mockRejectedValueOnce(new Error("expired"));
+    expect((await request("/quota", init)).status).toBe(403);
+  });
+
+  it("credits identical order retries once and rejects conflicting purchases", () => {
+    topup("valid", 4, "new-order");
+    topup("valid", 4, "new-order");
+    expect(() => topup("other", 4, "new-order")).toThrow("different key or credit amount");
+    expect(() => db.prepare("INSERT OR REPLACE INTO topups VALUES (?, ?, ?)")
+      .run("new-order", keyId("valid"), 99)).toThrow("different key or credit amount");
+    expect(() => db.prepare("INSERT INTO topups VALUES (?, ?, ?)")
+      .run("bad-key", "not-a-key-hash", 7)).toThrow("lowercase SHA-256");
+    const repeat = db.prepare("INSERT INTO topups VALUES ('new-order', ?, ?)");
+    expect(() => repeat.run(null, 4)).toThrow("lowercase SHA-256");
+    expect(() => repeat.run(keyId("valid"), null)).toThrow("different key or credit amount");
+    expect(() => repeat.run("a".repeat(63) + "\0", 4)).toThrow("lowercase SHA-256");
+    expect(db.prepare("SELECT remaining FROM api_keys WHERE key_hash = ?").get(keyId("valid")).remaining).toBe(14);
+    expect(db.prepare("SELECT remaining FROM api_keys WHERE key_hash = ?").get(keyId("other"))).toBeUndefined();
+  });
+
+  it("charges the same 404 on public and native API paths", async () => {
+    openNextHandler.fetch.mockResolvedValue(new Response(null, { status: 404 }));
+    for (const [path, balance] of [["/unknown/endpoint", "9"], ["/api/unknown/endpoint", "8"]]) {
+      const response = await request(path, paid);
+      expect(response.status).toBe(404);
+      expect(response.headers.get("X-Quota-Remaining")).toBe(balance);
+      expect(new URL(openNextHandler.fetch.mock.lastCall[0].url).pathname).toBe(path);
+    }
+  });
+
+  it("treats an empty API key as an anonymous request", async () => {
+    for (const value of ["", "   ", "Bearer   "]) {
+      const empty = { headers: { "x-api-key": value } };
+      const response = await request("/profile/alice.eth", empty);
+      expect(response.status).toBe(200);
+      expect(response.headers.has("X-Quota-Remaining")).toBe(false);
+      expect(openNextHandler.fetch.mock.lastCall[0].headers.has("x-api-key")).toBe(false);
+      expect((await request("/wallet/alice.eth", empty)).status).toBe(403);
+      expect((await request("/profile/twitter,suji_yan", empty)).status).toBe(401);
+      expect((await request("/profile/alice.eth", { ...empty, method: "OPTIONS" })).status).toBe(204);
+    }
+    const empty = { headers: { "x-api-key": "" } };
+    env.API_RATE_LIMIT.limit.mockResolvedValue({ success: false });
+    expect((await request("/quota", empty)).status).toBe(429);
+    expect((await request("/profile/alice.eth", empty)).status).toBe(429);
+    expect(env.QUOTA_DB.batch).not.toHaveBeenCalled();
+    expect(jwtVerify).not.toHaveBeenCalled();
+  });
+
+  it("meters keyed HEAD and 204 responses and keeps public assets outside billing", async () => {
+    for (const path of ["/", "/api", "/llms.txt", "/favicon.ico", "/_next/static/file.js"]) {
+      expect((await request(path, paid)).headers.has("X-Quota-Remaining")).toBe(false);
+    }
+    expect(env.QUOTA_DB.batch).not.toHaveBeenCalled();
+    openNextHandler.fetch.mockResolvedValue(new Response(null, { status: 200 }));
+    const head = await request("/profile/alice.eth", { ...paid, method: "HEAD" });
+    expect(head.headers.get("X-Quota-Remaining")).toBe("9");
+    const options = await request("/profile/alice.eth", { ...paid, method: "OPTIONS" });
+    expect(options.status).toBe(204);
+    expect(options.headers.get("X-Quota-Remaining")).toBe("8");
+  });
+
+  it("preserves POST batches and strips the customer key after its last credit", async () => {
+    topup("batch", 1);
+    const body = { queryIds: ["ens,a.eth", "ens,b.eth"] };
+    openNextHandler.fetch.mockImplementation(async (req) => Response.json({
+      body: await req.json(), key: req.headers.get("x-api-key"),
+    }));
+    const init = {
+      method: "POST", body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json", "x-api-key": "batch" },
+    };
+    const paidBatch = await request("/api/socialgraph/identities", init);
+    expect(await paidBatch.json()).toEqual({ body, key: "batch" });
+    expect(paidBatch.headers.get("X-Quota-Remaining")).toBe("0");
+    const ordinaryBatch = await request("/socialgraph/identities", init);
+    expect(await ordinaryBatch.json()).toEqual({ body, key: null });
+    expect(cache.put).not.toHaveBeenCalled();
+  });
+
+  it("skips charging upstream failures and fails closed when D1 admission is unavailable", async () => {
+    const log = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      openNextHandler.fetch.mockRejectedValueOnce(new Error("upstream unavailable"));
+      expect((await request("/domain/other.eth", paid)).status).toBe(503);
+      expect(await (await request("/quota", paid)).json()).toEqual({ remaining: 10 });
+      env.QUOTA_DB.batch.mockImplementationOnce(() => { throw new Error("unavailable"); });
+      expect((await request("/wallet/alice.eth", paid)).status).toBe(503);
+      expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([200, 404])("recovers a committed %i when D1 loses the debit acknowledgement", async (status) => {
+    const batch = env.QUOTA_DB.batch.getMockImplementation();
+    env.QUOTA_DB.batch.mockImplementationOnce(batch).mockImplementationOnce(async statements => {
+      await batch(statements);
+      throw new Error("lost acknowledgement");
+    });
+    openNextHandler.fetch.mockResolvedValue(new Response("data", { status }));
+    const response = await request("/profile/alice.eth", paid);
+    expect(response.status).toBe(status);
+    expect(response.headers.get("X-Quota-Remaining")).toBe("9");
+    expect(await response.text()).toBe("data");
+    expect(await (await request("/quota", paid)).json()).toEqual({ remaining: 9 });
+  });
+
+  it("settles a delayed debit once even if the first write arrives after its retry", async () => {
+    const batch = env.QUOTA_DB.batch.getMockImplementation();
+    let late;
+    env.QUOTA_DB.batch.mockImplementationOnce(batch).mockImplementationOnce(async statements => {
+      late = statements;
+      throw new Error("write timed out");
+    });
+    const response = await request("/profile/alice.eth", paid);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Quota-Remaining")).toBe("9");
+    await batch(late);
+    expect(await (await request("/quota", paid)).json()).toEqual({ remaining: 9 });
+  });
+
+  it.each([
+    ["both writes unavailable", false, false, 200, 10],
+    ["lost acknowledgement and retry unavailable", true, false, 404, 9],
+    ["receipt expired before retry", true, true, 200, 9],
+  ])("preserves the data and omits an uncertain balance: %s", async (_, committed, expired, status, remaining) => {
+    const batch = env.QUOTA_DB.batch.getMockImplementation();
+    const start = Date.now();
+    const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+    const log = jest.spyOn(console, "error").mockImplementation(() => {});
+    env.QUOTA_DB.batch.mockImplementationOnce(batch).mockImplementationOnce(async statements => {
+      if (committed) await batch(statements);
+      if (expired) {
+        clock.mockReturnValue(start + 61_000);
+        await request("/quota", paid);
+      }
+      throw new Error("lost acknowledgement");
+    });
+    if (!expired) env.QUOTA_DB.batch.mockRejectedValueOnce(new Error("offline"));
+    openNextHandler.fetch.mockResolvedValue(new Response("original body", {
+      status, headers: { "X-Quota-Remaining": "stale" },
+    }));
+    try {
+      const response = await request("/profile/alice.eth", paid);
+      expect(response.status).toBe(status);
+      expect(await response.text()).toBe("original body");
+      expect(response.headers.has("X-Quota-Remaining")).toBe(false);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(env.QUOTA_DB.batch).toHaveBeenCalledTimes(expired ? 4 : 3);
+      if (expired) expect(db.prepare("SELECT count(*) AS n FROM quota_requests WHERE expires_at = 0").get().n).toBe(0);
+      expect(await (await request("/quota", paid)).json()).toEqual({ remaining });
+    } finally {
+      clock.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it("reports the current balance on a non-billable response after a concurrent charge", async () => {
+    const { promise: entered, resolve: started } = Promise.withResolvers();
+    const { promise: data, resolve: finish } = Promise.withResolvers();
+    openNextHandler.fetch.mockImplementationOnce(() => { started(); return data; });
+    const slow = request("/wallet/slow.eth", paid);
+    await entered;
+    try {
+      expect((await request("/wallet/other.eth", paid)).headers.get("X-Quota-Remaining")).toBe("9");
+    } finally {
+      finish(new Response(null, { status: 502 }));
+    }
+    const response = await slow;
+    expect(response.status).toBe(502);
+    expect(response.headers.get("X-Quota-Remaining")).toBe("9");
   });
 
   it("bypasses caching for refresh and purges matching case-sensitive keys", async () => {

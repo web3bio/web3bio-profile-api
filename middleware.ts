@@ -48,13 +48,12 @@ export function middleware(req: NextRequest) {
   const shouldSetClientIp =
     clientIp !== "unknown" && headers.get("x-client-ip") !== clientIp;
   const generalKey = process.env.GENERAL_IDENTITY_GRAPH_API_KEY || "";
-  const rawApiKey = headers.get("x-api-key")?.trim() || "";
   const isSocialPath =
     url.pathname.startsWith("/social/") ||
     url.pathname.startsWith("/api/social/");
   const shouldSetApiKey =
     generalKey !== "" &&
-    (isSocialPath || (!rawApiKey && (!requiresKey || trustedOrigin)));
+    (isSocialPath || (!hasKey && (!requiresKey || trustedOrigin)));
 
   if (!(shouldSetClientIp || shouldSetApiKey || shouldRewrite)) {
     return NextResponse.next();

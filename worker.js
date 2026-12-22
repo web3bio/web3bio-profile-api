@@ -1,15 +1,15 @@
-import { jwtVerify } from "jose";
+import { base64url, jwtVerify } from "jose";
+import { createHash } from "node:crypto";
 import openNextHandler from "./.open-next/worker.js";
 import {
   getBearerToken,
-  hasApiKey,
   isTrustedOrigin,
   requiresProfileNsApiKey,
-  stripOptionalApiPrefix,
 } from "./utils/auth";
 import { withLogging } from "./utils/logger";
 import { extractClientIp } from "./utils/ip";
 import { workerCacheKey } from "./utils/cloudflare-cache";
+import { admitKey, chargeKey } from "./quota";
 
 const CACHEABLE_API_PATHS = new Set([
   "/avatar",
@@ -25,6 +25,9 @@ const CACHEABLE_API_PATHS = new Set([
   "/refresh",
 ]);
 
+const STATIC_PATHS = new Set([
+  "/favicon.ico", "/favicon.svg", "/robots.txt", "/llms.txt", "/opengraph-image.jpg",
+]);
 const DEFAULT_SWR = 86400; // 24h
 const MIN_ROLE_RESTRICTED = 6;
 const PATH_MIN_ROLE = {
@@ -34,9 +37,9 @@ const RATE_LIMIT_ERROR =
   "429 Too Many Requests. Please refer to the rate limit guidelines at https://api.web3.bio/#api-key.";
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, OPTIONS, HEAD",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS, HEAD",
   "Access-Control-Allow-Headers": "Content-Type, X-Api-Key",
-  "Access-Control-Expose-Headers": "Retry-After, X-Request-Platform",
+  "Access-Control-Expose-Headers": "Retry-After, X-Request-Platform, X-Quota-Remaining",
 };
 
 function isCacheableApiPath(pathname) {
@@ -47,6 +50,7 @@ function isCacheableApiPath(pathname) {
 }
 
 async function verifyAuth(token, env) {
+  if (!env.JWT_KEY) return null;
   try {
     const { payload } = await jwtVerify(
       token,
@@ -59,37 +63,26 @@ async function verifyAuth(token, env) {
 }
 
 function jsonResponse(status, payload, extraHeaders = {}) {
-  return new Response(JSON.stringify(payload), {
+  return Response.json(payload, {
     status,
-    headers: {
-      "Content-Type": "application/json",
-      ...CORS_HEADERS,
-      ...extraHeaders,
-    },
+    headers: { ...CORS_HEADERS, "Cache-Control": "no-store", ...extraHeaders },
   });
 }
 
 function unauthorized(message) {
-  return jsonResponse(
-    401,
-    { error: "Unauthorized", message },
-    { "Cache-Control": "no-store" },
-  );
+  return jsonResponse(401, { error: "Unauthorized", message });
 }
 
 function forbidden(message) {
-  return jsonResponse(
-    403,
-    { error: "Forbidden", message },
-    { "Cache-Control": "no-store" },
-  );
+  return jsonResponse(403, { error: "Forbidden", message });
 }
 
-async function verifyApiToken(userToken, env) {
-  if (!userToken) {
-    return null;
-  }
-  return verifyAuth(getBearerToken(userToken), env);
+function rateLimited(retryAfter = 10) {
+  return jsonResponse(429, { error: RATE_LIMIT_ERROR }, { "Retry-After": String(retryAfter) });
+}
+
+async function allowAnonymous(env, key) {
+  return !env.API_RATE_LIMIT || (await env.API_RATE_LIMIT.limit({ key })).success;
 }
 
 function withClientIpHeader(request, clientIp) {
@@ -106,26 +99,19 @@ function withClientIpHeader(request, clientIp) {
   return new Request(request, { headers });
 }
 
-function setCacheHeaders(response, ttl, isRestricted = false) {
+function varyBy(headers, name) {
+  const fields = (headers.get("Vary") || "").toLowerCase().split(/\s*,\s*/);
+  if (!fields.includes("*") && !fields.includes(name.toLowerCase())) headers.append("Vary", name);
+}
+
+function setCacheHeaders(response, ttl) {
   if (ttl > 0) {
     response.headers.set(
       "Cache-Control",
-      isRestricted
-        ? `private, max-age=${ttl}, stale-while-revalidate=${DEFAULT_SWR}`
-        : `public, max-age=${ttl}, s-maxage=${ttl}, stale-while-revalidate=${DEFAULT_SWR}`,
+      `public, max-age=${ttl}, s-maxage=${ttl}, stale-while-revalidate=${DEFAULT_SWR}`,
     );
   }
-  const vary = response.headers.get("Vary");
-  if (!vary) {
-    response.headers.set("Vary", "Accept-Encoding");
-  } else if (
-    vary !== "*" &&
-    !vary
-      .split(",")
-      .some((value) => value.trim().toLowerCase() === "accept-encoding")
-  ) {
-    response.headers.append("Vary", "Accept-Encoding");
-  }
+  varyBy(response.headers, "Accept-Encoding");
 }
 
 function isCacheableResponse(response, pathname) {
@@ -156,26 +142,20 @@ function getTTL(pathname) {
 }
 
 function getRequiredRole(pathname) {
-  const normalized = stripOptionalApiPrefix(pathname).replace(/\/+$/, "");
+  const normalized = pathname.replace(/\/+/g, "/");
   if (/^\/profile\/web2(?:\/|$)/i.test(normalized)) {
     return MIN_ROLE_RESTRICTED;
   }
   for (const [path, minRole] of Object.entries(PATH_MIN_ROLE)) {
-    if (normalized.startsWith(path)) return minRole;
+    if (normalized === path || normalized.startsWith(path + "/")) return minRole;
   }
   return null;
 }
 
-function withCacheMetadata(
-  response,
-  cacheHit,
-  fullPath,
-  ttl,
-  isRestricted = false,
-) {
+function withCacheMetadata(response, cacheHit, fullPath, ttl) {
   response.headers.set("X-CACHE-HIT", cacheHit);
   response.headers.set("X-MATCH-PATH", fullPath);
-  setCacheHeaders(response, ttl, isRestricted);
+  setCacheHeaders(response, ttl);
   return response;
 }
 
@@ -193,132 +173,194 @@ function responseWithNoStore(response) {
   });
 }
 
+function preflight() {
+  return new Response(null, {
+    status: 204,
+    headers: { ...CORS_HEADERS, "Cache-Control": "no-store" },
+  });
+}
+
+function clientResponse(response, remaining, restricted = false) {
+  // The cache stores the data response before we add the caller's balance.
+  const result = new Response(response.body, response);
+  if (remaining == null) result.headers.delete("X-Quota-Remaining");
+  else result.headers.set("X-Quota-Remaining", String(remaining));
+  if (remaining !== undefined) {
+    result.headers.set("Access-Control-Expose-Headers", CORS_HEADERS["Access-Control-Expose-Headers"]);
+  }
+  if (remaining !== undefined || restricted) {
+    result.headers.set("Cache-Control", "no-store");
+  } else {
+    varyBy(result.headers, "X-API-Key");
+  }
+  return result;
+}
+
+async function serveData(request, env, ctx, pathname, claims, requiresKey) {
+  if (request.method === "OPTIONS") return preflight();
+  if (!isCacheableApiPath(pathname) && !requiresKey) {
+    return openNextHandler.fetch(request, env, ctx);
+  }
+
+  const trustedOrigin = isTrustedOrigin(request);
+  const requiredRole = getRequiredRole(pathname);
+  if (isRefreshPath(pathname)) {
+    if (!claims) return forbidden("API key required");
+  } else if (requiresKey && !trustedOrigin && !claims) {
+    return unauthorized("API key required");
+  } else if (requiredRole !== null && !trustedOrigin) {
+    if (!claims) return forbidden("API key required");
+    const role = Number(claims.role);
+    if (!Number.isFinite(role) || role <= requiredRole) {
+      return forbidden("Insufficient permissions");
+    }
+  } else if (!claims && !trustedOrigin && !pathname.startsWith("/avatar/")) {
+    if (!(await allowAnonymous(env, extractClientIp(request)))) return rateLimited();
+  }
+
+  if (isRefreshPath(pathname) || !["GET", "HEAD"].includes(request.method)) {
+    return responseWithNoStore(await openNextHandler.fetch(request, env, ctx));
+  }
+
+  const url = new URL(request.url);
+  const fullPath = url.pathname + url.search;
+  const cacheKey = workerCacheKey(url);
+  let cached = null;
+  try {
+    cached = await caches.default.match(cacheKey);
+  } catch (err) {
+    console.error("[Cache]", err);
+  }
+
+  // Return cached response if available and valid
+  if (cached) {
+    return withCacheMetadata(
+      new Response(request.method === "HEAD" ? null : cached.body, {
+        status: cached.status,
+        statusText: cached.statusText,
+        headers: cached.headers,
+      }),
+      "HIT",
+      fullPath,
+      getTTL(pathname),
+    );
+  }
+
+  // Fetch from origin
+  let response = await openNextHandler.fetch(request, env, ctx);
+
+  if (!isCacheableResponse(response, pathname)) {
+    return withCacheMetadata(responseWithNoStore(response), "MISS", fullPath, 0);
+  }
+
+  response = new Response(response.body, response);
+  const ttl = getTTL(pathname);
+  withCacheMetadata(response, "MISS", fullPath, ttl);
+
+  if (request.method === "GET") {
+    const cacheResponse = response.clone();
+    ctx.waitUntil(
+      caches.default
+        .put(cacheKey, cacheResponse)
+        .catch((err) => console.error("[Cache]", err)),
+    );
+  }
+  return response;
+}
+
+async function serveAnonymous(request, env, ctx, path, requiresKey, remaining) {
+  if (request.headers.has("x-api-key")) {
+    const headers = new Headers(request.headers);
+    headers.delete("x-api-key");
+    request = new Request(request, { headers });
+  }
+  const response = await serveData(request, env, ctx, path, null, requiresKey);
+  return clientResponse(
+    response,
+    remaining,
+    requiresKey || getRequiredRole(path) !== null,
+  );
+}
+
+// Match the public route and its native Next.js /api alias using the same policy.
+function policyPath(pathname) {
+  try {
+    pathname = decodeURI(pathname);
+  } catch { /* The route handler will report malformed identities. */ }
+  return pathname.toLowerCase().replace(/^\/api(?=\/)/, "").replace(/\/+$/, "");
+}
+
+function unavailable() {
+  return jsonResponse(503, { error: "Service unavailable" });
+}
+
 const handler = {
   async fetch(request, env, ctx) {
     const clientIp = extractClientIp(request);
-    const requestWithClientIp = withClientIpHeader(request, clientIp);
+    request = withClientIpHeader(request, clientIp);
     const url = new URL(request.url);
-    const pathname = url.pathname;
-    const fullPath = pathname + url.search;
-    const trustedOrigin = isTrustedOrigin(request);
-    const cacheablePath = isCacheableApiPath(pathname);
-    const requiresKey = requiresProfileNsApiKey(pathname);
-
-    // Bypass caching for non-cacheable paths that do not require API key checks
-    if (!cacheablePath && !requiresKey) {
-      return openNextHandler.fetch(requestWithClientIp, env, ctx);
+    const path = policyPath(url.pathname);
+    if (url.pathname === "/" || /^\/api\/?$/i.test(url.pathname) ||
+        url.pathname === "/_next" || url.pathname.startsWith("/_next/") || STATIC_PATHS.has(url.pathname)) {
+      return openNextHandler.fetch(request, env, ctx);
+    }
+    const balanceOnly = path === "/quota";
+    const discovery = /^\/[^/]+$/.test(path) && path !== "/api" && !STATIC_PATHS.has(path);
+    if (/^\/api\//i.test(url.pathname) && (discovery || isCacheableApiPath(path))) {
+      url.pathname = url.pathname.slice(4);
+      request = new Request(url, request);
     }
 
-    // Preflight carries header names, not the API key itself.
-    if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: { ...CORS_HEADERS, "Cache-Control": "no-store" },
-      });
+    const requiresKey = requiresProfileNsApiKey(url.pathname);
+    const token = getBearerToken(request.headers.get("x-api-key")?.trim()).trim();
+    if (request.method === "OPTIONS" && (!token || balanceOnly)) return preflight();
+    if (balanceOnly && request.method !== "GET") {
+      return jsonResponse(405, { error: "Method not allowed" }, { Allow: "GET, OPTIONS" });
     }
-
-    const rawUserToken = request.headers.get("x-api-key")?.trim() || "";
-    const hasKey = hasApiKey(request.headers);
-
-    if (requiresKey && !trustedOrigin && !hasKey) {
-      return unauthorized("API key required");
-    }
-
-    const userToken = rawUserToken || null;
-    const requiredRole = getRequiredRole(pathname);
-    const verifiedToken = userToken ? await verifyApiToken(userToken, env) : null;
-
-    if (userToken && !verifiedToken) {
-      return forbidden("Invalid API token");
-    }
-
-    if (isRefreshPath(pathname)) {
-      if (!verifiedToken) {
-        return forbidden("API key required");
+    if (!token) {
+      if (balanceOnly) {
+        return await allowAnonymous(env, clientIp) ? forbidden("API key required") : rateLimited();
       }
-    } else if (requiredRole !== null && !trustedOrigin) {
-      if (!userToken) {
-        return forbidden("API key required");
-      }
-      const role = Number(verifiedToken?.role);
-      if (!Number.isFinite(role) || role <= requiredRole) {
-        return forbidden("Insufficient permissions");
-      }
-    } else if (
-      !userToken &&
-      !trustedOrigin &&
-      !pathname.startsWith("/avatar/") &&
-      env?.API_RATE_LIMIT
-    ) {
-      const { success } = await env.API_RATE_LIMIT.limit({
-        key: clientIp,
-      });
-      if (!success) {
-        return jsonResponse(
-          429,
-          { error: RATE_LIMIT_ERROR },
-          { "Cache-Control": "no-store", "Retry-After": "10" },
-        );
-      }
+      return serveAnonymous(request, env, ctx, path, requiresKey);
     }
 
-    if (
-      !cacheablePath ||
-      isRefreshPath(pathname) ||
-      !["GET", "HEAD"].includes(request.method)
-    ) {
-      return responseWithNoStore(
-        await openNextHandler.fetch(requestWithClientIp, env, ctx),
-      );
-    }
+    const claims = await verifyAuth(token, env);
+    if (!claims) return forbidden("Invalid API token");
 
-    const isRestricted = requiresKey || requiredRole !== null;
-    const cacheKey = workerCacheKey(url);
-    let cached = null;
+    // The signature bytes identify the same issued key across accepted base64url spellings.
+    const canonicalToken = token.replace(/\.([^.]+)$/, (_, signature) =>
+      "." + base64url.encode(base64url.decode(signature)));
+    const keyHash = createHash("sha256").update(canonicalToken).digest("hex");
+    const db = env.QUOTA_DB;
+    let admission;
+    let response;
     try {
-      cached = await caches.default.match(cacheKey);
-    } catch (err) {
-      console.error("[Cache]", err);
-    }
+      admission = await admitKey(db, keyHash, env.PAID_REQUESTS_PER_10_SECONDS);
+      const { remaining, retryAfter } = admission;
+      if (retryAfter) return clientResponse(rateLimited(retryAfter), remaining);
+      if (balanceOnly) {
+        const limited = !remaining && !(await allowAnonymous(env, clientIp));
+        return clientResponse(limited ? rateLimited() : jsonResponse(200, { remaining }), remaining);
+      }
+      if (!remaining) {
+        return await serveAnonymous(request, env, ctx, path, requiresKey, 0);
+      }
 
-    // Return cached response if available and valid
-    if (cached) {
-      return withCacheMetadata(
-        new Response(request.method === "HEAD" ? null : cached.body, {
-          status: cached.status,
-          statusText: cached.statusText,
-          headers: cached.headers,
-        }),
-        "HIT",
-        fullPath,
-        getTTL(pathname),
-        isRestricted,
-      );
+      response = await serveData(request, env, ctx, path, claims, requiresKey);
+    } catch (error) {
+      console.error("[Worker]", error);
+      return unavailable();
     }
-
-    // Fetch from origin
-    let response = await openNextHandler.fetch(requestWithClientIp, env, ctx);
-
-    if (!isCacheableResponse(response, pathname)) {
-      return withCacheMetadata(responseWithNoStore(response), "MISS", fullPath, 0);
+    let remaining = null;
+    try {
+      remaining = response.ok || response.status === 404
+        ? await chargeKey(db, keyHash, admission.requestId)
+        : await db.prepare("SELECT remaining FROM api_keys WHERE key_hash = ?")
+          .bind(keyHash).first("remaining");
+    } catch (error) {
+      console.error("[Quota]", admission.requestId, error);
     }
-
-    response = new Response(response.body, response);
-    const ttl = getTTL(pathname);
-    withCacheMetadata(response, "MISS", fullPath, ttl);
-
-    if (request.method === "GET") {
-      const cacheResponse = response.clone();
-      ctx.waitUntil(
-        caches.default
-          .put(cacheKey, cacheResponse)
-          .catch((err) => console.error("[Cache]", err)),
-      );
-    }
-    if (isRestricted) {
-      setCacheHeaders(response, ttl, true);
-    }
-    return response;
+    return clientResponse(response, remaining);
   },
 };
 

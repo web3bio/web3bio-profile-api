@@ -1,4 +1,4 @@
-import { expectJsonCase } from "./helpers/api-assertions";
+import { expectPaidJsonCase } from "./helpers/api-assertions";
 
 describe("Test For NS API web2 query", () => {
   const cases = [
@@ -66,6 +66,6 @@ describe("Test For NS API web2 query", () => {
   ];
 
   it.each(cases)("$name", async ({ path, expectedStatus, assertJson }) => {
-    await expectJsonCase({ path, expectedStatus, assertJson });
+    await expectPaidJsonCase({ path, expectedStatus, assertJson });
   });
 });

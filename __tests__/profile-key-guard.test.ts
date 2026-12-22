@@ -8,7 +8,7 @@ import {
   requiresProfileNsApiKey,
   stripOptionalApiPrefix,
 } from "@/utils/auth";
-import { queryClient } from "@/utils/test-utils";
+import { expectPaidJsonCase } from "./helpers/api-assertions";
 
 describe("Profile & NS API key guard helpers", () => {
   it("exposes the exact 8 public allowlisted platforms", () => {
@@ -243,6 +243,18 @@ describe("middleware x-api-key guard priority over default key fill", () => {
     }
   });
 
+  it("fills default key for blank Bearer header on allowlisted routes", () => {
+    const response = middleware(
+      new NextRequest("https://api.web3.bio/profile/vitalik.eth", {
+        headers: { "x-api-key": "Bearer   " },
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-middleware-request-x-api-key")).toBe(
+      "default-general-key",
+    );
+  });
+
   it("preserves caller x-api-key without overwriting with default key", () => {
     const response = middleware(
       new NextRequest("https://api.web3.bio/profile/twitter,suji_yan", {
@@ -280,8 +292,18 @@ describe("middleware x-api-key guard priority over default key fill", () => {
 
 describe("Profile & NS API key guard E2E", () => {
   const apiBase = process.env.BASE_URL || "http://localhost:3000";
-  const fetchRaw = (path: string, headers: HeadersInit = {}) =>
-    fetch(apiBase + path, { headers });
+  const fetchRaw = async (path: string, headers: HeadersInit = {}) => {
+    const send = () => fetch(apiBase + path, { headers });
+    let res = await send();
+    for (let retry = 0; res.status === 429 && retry < 2; retry++) {
+      const seconds = Number(res.headers.get("Retry-After"));
+      if (!Number.isInteger(seconds) || seconds < 1 || seconds > 10) break;
+      await res.body?.cancel();
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+      res = await send();
+    }
+    return res;
+  };
 
   it.each([
     "/profile/twitter,suji_yan",
@@ -344,7 +366,6 @@ describe("Profile & NS API key guard E2E", () => {
     "/profile/batch/%5B%22ens%2Cvitalik.eth%22%5D",
     "/profile/web2/sujiyan.base.eth",
   ])("allows authenticated x-api-key requests for %s", async (path) => {
-    const res = await queryClient(path);
-    expect(res.status).toBe(200);
+    await expectPaidJsonCase({ path });
   });
 });

@@ -1,4 +1,8 @@
-import { expectJsonCase, findByPlatform } from "../helpers/api-assertions";
+import {
+  expectJsonCase,
+  expectPaidJsonCase,
+  findByPlatform,
+} from "../helpers/api-assertions";
 
 describe("Test For Universal Profile API", () => {
   const cases = [
@@ -152,6 +156,7 @@ describe("Test For Universal Profile API", () => {
     {
       name: "sujiyan.bnb invalid identity",
       path: "/profile/sujiyan.bnb",
+      paid: true,
       expectedStatus: 404,
       assertJson: (json) => {
         expect(json.error).toBe("Not Found");
@@ -167,6 +172,7 @@ describe("Test For Universal Profile API", () => {
     {
       name: "twitter,suji_yan resolves basenames",
       path: "/profile/twitter,suji_yan",
+      paid: true,
       assertJson: (json) => {
         expect(json[0].platform).toBe("basenames");
         expect(json[0].identity).toBe("sujiyan.base.eth");
@@ -175,6 +181,7 @@ describe("Test For Universal Profile API", () => {
     {
       name: "nextid hash resolves without nextid profile",
       path: "/profile/nextid,0x027e55e1b78e873c6f7d585064b41cd2735000bacc0092fe947c11ab7742ed351f",
+      paid: true,
       assertJson: (json) => {
         expect(json[0].platform).toBe("ens");
         expect(json.some((x) => x.platform === "nextid")).toBe(false);
@@ -259,7 +266,8 @@ describe("Test For Universal Profile API", () => {
     },
   ];
 
-  it.each(cases)("$name", async ({ path, expectedStatus, assertJson }) => {
-    await expectJsonCase({ path, expectedStatus, assertJson });
+  it.each(cases)("$name", async ({ path, expectedStatus, paid, assertJson }) => {
+    const run = paid ? expectPaidJsonCase : expectJsonCase;
+    await run({ path, expectedStatus, assertJson });
   });
 });

@@ -3,13 +3,12 @@ import { ErrorMessages, Platform } from "web3bio-profile-kit/types";
 import { isValidEthereumAddress, REGEX } from "web3bio-profile-kit/utils";
 import {
   getQuery,
-  identityGraphErrorMessage,
-  identityGraphErrorStatus,
   postIdentityGraphQuery,
   QueryType,
 } from "@/utils/query";
 import {
   errorHandle,
+  getErrorCauseCode,
   getUserHeaders,
   invalidIdentityResponse,
   respondJson,
@@ -57,24 +56,15 @@ export async function getBestiesAssociatedAccounts(
   }
 
   try {
-    const { ok, status, body } = await postIdentityGraphQuery(
+    const { data } = await postIdentityGraphQuery<{
+      searchBestiesAssociatedAccounts?: BestiesPage | null;
+    }>(
       getUserHeaders(req.headers),
       getQuery(QueryType.GET_BESTIES_ASSOCIATED_ACCOUNTS),
       { sourceIdentity: identity, page, totalPage: limit, includeDetails: flat },
     );
-    const envelope = body as {
-      code?: number;
-      errors?: unknown;
-      data?: { searchBestiesAssociatedAccounts?: BestiesPage | null };
-    } | null;
-    if (!ok || envelope?.code || envelope?.errors) {
-      return fail(
-        identityGraphErrorStatus(ok, status, envelope?.code),
-        identityGraphErrorMessage(envelope, ErrorMessages.NOT_FOUND),
-      );
-    }
 
-    const result = envelope?.data?.searchBestiesAssociatedAccounts;
+    const result = data.searchBestiesAssociatedAccounts;
     if (result === null) return fail(404, ErrorMessages.NOT_FOUND);
     if (!Array.isArray(result?.besties)) {
       return fail(502, ErrorMessages.NETWORK_ERROR);
@@ -90,7 +80,7 @@ export async function getBestiesAssociatedAccounts(
     }, platform);
   } catch (error: unknown) {
     return fail(
-      error instanceof Error ? Number(error.cause) || 500 : 500,
+      getErrorCauseCode(error),
       error instanceof Error ? error.message : ErrorMessages.NETWORK_ERROR,
     );
   }
