@@ -20,7 +20,7 @@ assert.equal(quota.status, 200, "Could not verify the preview test key");
 assert.equal((await quota.json()).remaining, 0, "The preview test key must have zero credits");
 
 const secret = randomBytes(32).toString("hex");
-const key = await new SignJWT({ role: 8 }).setProtectedHeader({ alg: "HS256" })
+const key = await new SignJWT({ role: 8, plan: "pro", rateLimit: 80 }).setProtectedHeader({ alg: "HS256" })
   .setExpirationTime("20m").sign(new TextEncoder().encode(secret));
 const keyHash = createHash("sha256").update(key).digest("hex");
 
@@ -59,7 +59,9 @@ try {
   const worker = server.getWorker();
   await worker.applyD1Migrations("QUOTA_DB");
   const { QUOTA_DB: db } = await worker.getEnv();
-  const credits = 24; // 4 wallet, 2 profile/web2, 9 ns web2, 2 batch, 3 gated universal profile, 4 key-guard E2E.
+  // 4×3 wallet + 2×1 profile/web2 + 9×1 ns web2 + 2×5 batch
+  // + 3×1 gated universal profile + (3×1 + 1×5) key-guard E2E.
+  const credits = 44;
   await db.prepare("INSERT INTO topups (order_id, key_hash, credits) VALUES ('ci', ?, ?)").bind(keyHash, credits).run();
 
   const args = process.argv.slice(2);

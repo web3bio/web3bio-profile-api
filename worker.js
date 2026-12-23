@@ -33,6 +33,13 @@ const MIN_ROLE_RESTRICTED = 6;
 const PATH_MIN_ROLE = {
   "/wallet": MIN_ROLE_RESTRICTED,
 };
+const PLAN_RATE_LIMITS = {
+  plus: 20,
+  pro: 80,
+};
+const BATCH_CREDITS = 5;
+const WALLET_CREDITS = 3;
+const DEFAULT_CREDITS = 1;
 const RATE_LIMIT_ERROR =
   "429 Too Many Requests. Please refer to the rate limit guidelines at https://api.web3.bio/#api-key.";
 const CORS_HEADERS = {
@@ -139,6 +146,28 @@ function getTTL(pathname) {
   if (pathname.startsWith("/avatar/")) return 86400; // 24h
   if (pathname.startsWith("/domain/")) return 900; // 15m
   return 7200; // 2h
+}
+
+function getKeyRateLimit(claims, env) {
+  const claimLimit = Number(claims?.rateLimit);
+  if (Number.isSafeInteger(claimLimit) && claimLimit > 0) {
+    return claimLimit;
+  }
+  if (typeof claims?.plan === "string" && PLAN_RATE_LIMITS[claims.plan]) {
+    return PLAN_RATE_LIMITS[claims.plan];
+  }
+  return Number(env.PAID_REQUESTS_PER_10_SECONDS);
+}
+
+function getEndpointCreditCost(pathname) {
+  const normalized = pathname.replace(/\/+/g, "/");
+  if (/^\/(?:profile|ns)\/batch(?:\/|$)/.test(normalized)) {
+    return BATCH_CREDITS;
+  }
+  if (normalized === "/wallet" || normalized.startsWith("/wallet/")) {
+    return WALLET_CREDITS;
+  }
+  return DEFAULT_CREDITS;
 }
 
 function getRequiredRole(pathname) {
@@ -337,18 +366,20 @@ const handler = {
       "." + base64url.encode(base64url.decode(signature)));
     const keyHash = createHash("sha256").update(canonicalToken).digest("hex");
     const db = env.QUOTA_DB;
+    const cost = balanceOnly ? 1 : getEndpointCreditCost(path);
+    const rateLimit = getKeyRateLimit(claims, env);
     let admission;
     let response;
     try {
-      admission = await admitKey(db, keyHash, env.PAID_REQUESTS_PER_10_SECONDS);
+      admission = await admitKey(db, keyHash, rateLimit, cost);
       const { remaining, retryAfter } = admission;
       if (retryAfter) return clientResponse(rateLimited(retryAfter), remaining);
       if (balanceOnly) {
         const limited = !remaining && !(await allowAnonymous(env, clientIp));
         return clientResponse(limited ? rateLimited() : jsonResponse(200, { remaining }), remaining);
       }
-      if (!remaining) {
-        return await serveAnonymous(request, env, ctx, path, requiresKey, 0);
+      if (remaining < cost) {
+        return await serveAnonymous(request, env, ctx, path, requiresKey, remaining);
       }
 
       response = await serveData(request, env, ctx, path, claims, requiresKey);
@@ -359,7 +390,7 @@ const handler = {
     let remaining = null;
     try {
       remaining = response.ok || response.status === 404
-        ? await chargeKey(db, keyHash, admission.requestId)
+        ? await chargeKey(db, keyHash, admission.requestId, cost)
         : await db.prepare("SELECT remaining FROM api_keys WHERE key_hash = ?")
           .bind(keyHash).first("remaining");
     } catch (error) {

@@ -66,10 +66,14 @@ export function hashCanonicalApiKey(token: string): string {
 export async function mintApiKeyJwt(params: {
   wallet: `0x${string}`;
   role: number;
+  planId?: string;
+  rateLimit?: number | null;
   jwtKey: string;
 }): Promise<{ token: string; keyHash: string; keyHint: string }> {
   const token = await new SignJWT({
     role: params.role,
+    ...(params.planId ? { plan: params.planId } : {}),
+    ...(params.rateLimit ? { rateLimit: params.rateLimit } : {}),
     sub: params.wallet,
     jti: crypto.randomUUID(),
   })

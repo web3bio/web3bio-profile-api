@@ -715,11 +715,18 @@ export default async function Home() {
             <h2 className="text-bold h4">API Key and Authentication</h2>
             <p>
               Public queries normally allow 6 requests per 10 seconds per IP.
-              A key with credits allows 50 requests per 10 seconds across all
-              endpoints. A data request returning <code>2xx</code> or <code>404</code>{" "}
-              costs one credit, even for a cached result or a batch of 10 profiles.
-              Other responses cost zero. Once your balance reaches zero, new
-              requests follow the public access rules. For a key, contact Web3.bio via{" "}
+              Each Plus key allows 20 requests per 10 seconds and each Pro key
+              allows 80 requests per 10 seconds across all endpoints.
+            </p>
+            <p>
+              For <code>2xx</code> or <code>404</code> responses, including cached
+              results, standard queries such as <code>/profile</code>,{" "}
+              <code>/ns</code> and <code>/domain</code> cost 1 credit. A{" "}
+              <code>/wallet</code> request costs 3 credits. Each{" "}
+              <code>/profile/batch</code> or <code>/ns/batch</code> request costs
+              5 credits. Other responses and <code>/quota</code> cost 0 credits.
+              If your balance is too low for a request, public access rules
+              apply. For a key, contact Web3.bio via{" "}
               <a
                 href="https://x.com/web3bio"
                 target="_blank"

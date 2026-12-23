@@ -1,6 +1,6 @@
 import type { Hex } from "viem";
 import type { ServerBillingConfig } from "./config";
-import { getOpenBillingPlan, MAX_KEYS_PER_WALLET } from "./plans";
+import { getBillingPlan, getOpenBillingPlan, MAX_KEYS_PER_WALLET } from "./plans";
 import {
   buildSiweMessage,
   mintApiKeyJwt,
@@ -376,6 +376,8 @@ export async function claimUsdcPayment(params: {
     const minted = await mintApiKeyJwt({
       wallet: params.wallet,
       role: plan.role,
+      planId: plan.id,
+      rateLimit: plan.rateLimitPer10s,
       jwtKey: params.config.jwtKey,
     });
     const newKeyId = crypto.randomUUID();
@@ -616,12 +618,12 @@ export async function rotateWalletKey(params: {
 
   const current = await params.db
     .prepare(
-      `SELECT id, key_hash, role FROM wallet_keys
+      `SELECT id, key_hash, role, plan_id FROM wallet_keys
        WHERE id = ?1 AND wallet = ?2 AND status = 'active'
        LIMIT 1`,
     )
     .bind(params.keyId, params.wallet)
-    .first<{ id: string; key_hash: string; role: number }>();
+    .first<{ id: string; key_hash: string; role: number; plan_id: string }>();
 
   if (!current) {
     throw new BillingServiceError(
@@ -634,6 +636,8 @@ export async function rotateWalletKey(params: {
   const minted = await mintApiKeyJwt({
     wallet: params.wallet,
     role: Number(current.role),
+    planId: current.plan_id,
+    rateLimit: getBillingPlan(current.plan_id)?.rateLimitPer10s,
     jwtKey: params.config.jwtKey,
   });
   const now = nowUnixSeconds(params.nowSec);

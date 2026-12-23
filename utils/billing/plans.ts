@@ -10,7 +10,7 @@ export const CONTACT_SALES_URL = "https://t.me/web3dotbio";
 export const USDC_DECIMALS = 6;
 export const MAX_KEYS_PER_WALLET = 5;
 export const SELF_SERVE_KEY_ROLE = 6;
-export const PAID_RATE_LIMIT_LABEL = "50 req / 10s";
+export const PAID_RATE_LIMIT_LABEL = "20 req / 10s";
 
 export interface BillingPlan {
   id: "plus" | "pro" | "enterprise";
@@ -23,6 +23,7 @@ export interface BillingPlan {
   priceRaw: string | null;
   credits: number | null;
   rateLimit: string;
+  rateLimitPer10s: number | null;
   role: number;
   scopeLabel: string;
   contactUrl?: string;
@@ -35,18 +36,19 @@ export const BILLING_PLANS: readonly BillingPlan[] = [
     name: "Plus",
     available: true,
     displayPriceUsd: "$20",
-    displayUnit: "/ 200k req",
+    displayUnit: "/ 200k credits",
     subline: "Testnet: 0.1 USDC · Base Sepolia",
     testnetPriceUsdc: "0.1",
     priceRaw: "100000", // 0.1 USDC (6 decimals)
     credits: 200_000,
     rateLimit: PAID_RATE_LIMIT_LABEL,
+    rateLimitPer10s: 20,
     role: SELF_SERVE_KEY_ROLE,
     scopeLabel: "Role 6 · Standard API",
     features: [
-      "200,000 prepaid requests",
-      "50 req / 10s rate limit",
-      "All /profile, /ns & /batch endpoints",
+      "200,000 prepaid credits",
+      "20 req / 10s rate limit",
+      "1 credit standard · 5 credits /batch",
       "No expiry · Instant top-up",
     ],
   },
@@ -55,18 +57,19 @@ export const BILLING_PLANS: readonly BillingPlan[] = [
     name: "Pro",
     available: false,
     displayPriceUsd: "$99",
-    displayUnit: "/ 1.2M req",
+    displayUnit: "/ 1.2M credits",
     subline: "Coming soon",
     testnetPriceUsdc: null,
     priceRaw: null,
     credits: 1_200_000,
-    rateLimit: "150 req / 10s",
+    rateLimit: "80 req / 10s",
+    rateLimitPer10s: 80,
     role: SELF_SERVE_KEY_ROLE,
     scopeLabel: "Role 6 · Standard API",
     features: [
-      "1,200,000 prepaid requests",
-      "150 req / 10s rate limit",
-      "All /profile, /ns & /batch endpoints",
+      "1,200,000 prepaid credits",
+      "80 req / 10s rate limit",
+      "1 credit standard · 5 credits /batch",
       "Priority edge routing",
     ],
   },
@@ -81,20 +84,25 @@ export const BILLING_PLANS: readonly BillingPlan[] = [
     priceRaw: null,
     credits: null,
     rateLimit: "Custom SLA",
+    rateLimitPer10s: null,
     role: 8,
     scopeLabel: "Full Access",
     contactUrl: CONTACT_SALES_URL,
     features: [
-      "Custom request volume",
+      "Custom credit volume",
       "Dedicated rate limits",
-      "Unlocks /wallet & /profile/web2",
+      "Unlocks /wallet (3 credits) & /profile/web2",
       "Direct Telegram support",
     ],
   },
 ] as const;
 
+export function getBillingPlan(planId: string): BillingPlan | null {
+  return BILLING_PLANS.find((item) => item.id === planId) ?? null;
+}
+
 export function getOpenBillingPlan(planId: string): BillingPlan | null {
-  const plan = BILLING_PLANS.find((item) => item.id === planId);
+  const plan = getBillingPlan(planId);
   if (!plan || !plan.available || !plan.priceRaw || !plan.credits) {
     return null;
   }

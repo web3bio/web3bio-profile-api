@@ -765,7 +765,7 @@ export default function DashboardClient() {
               <div className="dash-table-empty">
                 <p>
                   {keys.length === 0
-                    ? `No API keys yet. Get ${plus.name} (${formatUsdcRaw(plus.priceRaw!)} USDC) for ${formatCredits(plus.credits!)} requests.`
+                    ? `No API keys yet. Get ${plus.name} (${formatUsdcRaw(plus.priceRaw!)} USDC) for ${formatCredits(plus.credits!)} credits.`
                     : "No keys match your filter."}
                 </p>
                 {keys.length === 0 && (

@@ -65,11 +65,12 @@ pnpm add web3bio-profile-kit
 | Access | Request limit |
 | --- | --- |
 | Public requests, including keys with no credits | Normally 6 requests per 10 seconds per IP |
-| Keys with prepaid credits | 50 requests per 10 seconds per key, shared across endpoints |
+| Plus plan keys with prepaid credits | 20 requests per 10 seconds per key, shared across endpoints |
+| Pro plan keys with prepaid credits | 80 requests per 10 seconds per key, shared across endpoints |
 
 Send your key in the `X-API-KEY: Bearer {API_KEY}` header. To obtain a key, contact Web3.bio on [X](https://x.com/web3bio) or [Telegram](https://t.me/web3dotbio).
 
-While your key has credits, a data request costs one credit when it returns `2xx` or `404`, including cached results. A batch of 10 profiles also costs one credit. Other responses cost zero. Once the balance reaches zero, new requests follow the public access rules. An invalid key returns `403`. If you receive `429`, wait for the number of seconds in `Retry-After` before trying again.
+While your key has enough credits for an endpoint, a data request returning `2xx` or `404` (including cached results) costs 1 credit for standard endpoints (`/profile`, `/ns`, `/domain`, etc.), 3 credits for `/wallet`, and 5 credits for `/profile/batch` or `/ns/batch`. Other responses cost zero. Once the remaining balance is below an endpoint's cost, requests follow the public access rules. An invalid key returns `403`. If you receive `429`, wait for the number of seconds in `Retry-After` before trying again.
 
 Read your balance from the `X-Quota-Remaining` response header. If the API cannot confirm the balance, you still receive the data and the header is omitted. To check your balance separately, call `GET /quota` with your key. It returns a result such as `{"remaining":98}`, costs zero credits, and counts toward your rate limit.
 

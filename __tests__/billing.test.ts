@@ -553,7 +553,7 @@ describe("Billing D1 service & auth isolation", () => {
 
     const oldHash = hashCanonicalApiKey(created.apiKey);
 
-    // Simulate 1234 consumed requests on old key
+    // Simulate 1234 consumed credits on old key
     sqlite
       .prepare("UPDATE api_keys SET remaining = remaining - 1234 WHERE key_hash = ?")
       .run(oldHash);
@@ -584,6 +584,10 @@ describe("Billing D1 service & auth isolation", () => {
       wallet: walletA,
       keyId: created.key.id,
     });
+    for (const token of [created.apiKey, rotated.apiKey]) {
+      const { payload } = await jwtVerify(token, new TextEncoder().encode(jwtKey));
+      expect(payload).toMatchObject({ plan: "plus", rateLimit: 20 });
+    }
     const newHash = hashCanonicalApiKey(rotated.apiKey);
     expect(newHash).not.toBe(oldHash);
     expect(rotated.key.remaining).toBe(198_766);
