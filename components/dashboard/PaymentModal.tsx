@@ -9,7 +9,7 @@ import {
   useSwitchChain,
   useWriteContract,
 } from "wagmi";
-import { ensureWalletChain, formatWalletError } from "@/utils/billing/walletChain";
+import { ensureWalletAuthorized, ensureWalletChain, formatWalletError } from "@/utils/billing/walletChain";
 import type { PublicBillingConfig } from "@/utils/billing/config";
 import {
   formatCredits,
@@ -323,6 +323,10 @@ export default function PaymentModal({
     setStage("switching_network");
     setAddingChain(false);
     try {
+      const authorized = await ensureWalletAuthorized({ connector, expectedAddress: address });
+      if (address && authorized.toLowerCase() !== address.toLowerCase()) {
+        throw new Error("Your active wallet account changed. Please sign in with the active account before paying.");
+      }
       await ensureWalletChain({
         connector,
         chainId: config.chainId,

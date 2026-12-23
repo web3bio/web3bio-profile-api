@@ -63,22 +63,26 @@ function WalletPickerModal({
   open: boolean;
   onClose: () => void;
 }) {
-  const { connector: activeConnector, isConnected } = useAccount();
+  const { address, connector: activeConnector, isConnected } = useAccount();
   const { connectAsync, connectors, isPending } = useConnect();
   const { disconnectAsync } = useDisconnect();
   const [connectingUid, setConnectingUid] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busy = isPending || signingOut;
 
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setConnectingUid(null);
+    if (open) setError(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || busy) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isPending) onClose();
+      if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, isPending, onClose]);
+  }, [open, busy, onClose]);
 
   const ethereum = typeof window !== "undefined"
     ? (window as { ethereum?: Record<string, unknown> }).ethereum
@@ -112,12 +116,26 @@ function WalletPickerModal({
     }
   }
 
+  async function handleSignOut() {
+    setError(null);
+    setSigningOut(true);
+    try {
+      await fetch("/api/billing/auth/logout", { method: "POST" }).catch(() => {});
+      await disconnectAsync();
+      onClose();
+    } catch (err) {
+      setError(formatWalletError(err, "Failed to sign out."));
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
   return (
     <div
       className="dash-modal-backdrop"
       role="presentation"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isPending) onClose();
+        if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
       <div
@@ -129,17 +147,19 @@ function WalletPickerModal({
         <div className="dash-modal-header">
           <div>
             <h2 id="wallet-picker-title" className="dash-modal-title">
-              Connect Wallet
+              {isConnected ? "Wallet" : "Connect Wallet"}
             </h2>
             <p className="dash-modal-subtitle">
-              Choose a browser wallet
+              {isConnected && address
+                ? `${address.slice(0, 6)}...${address.slice(-4)} · Switch or sign out`
+                : "Choose a browser wallet"}
             </p>
           </div>
           <button
             type="button"
             className="dash-icon-btn"
             onClick={onClose}
-            disabled={isPending}
+            disabled={busy}
             aria-label="Close wallet picker"
           >
             <CloseIcon size={16} />
@@ -174,7 +194,7 @@ function WalletPickerModal({
                     key={connector.uid}
                     type="button"
                     className={`dash-wallet-option ${isActive ? "is-active" : ""}`}
-                    disabled={isPending}
+                    disabled={busy}
                     onClick={isActive ? onClose : () => void handleSelect(connector)}
                   >
                     <span className="dash-wallet-option-left">
@@ -218,6 +238,19 @@ function WalletPickerModal({
             </div>
           )}
         </div>
+
+        {isConnected && (
+          <div className="dash-wallet-footer">
+            <button
+              type="button"
+              className="dash-btn dash-btn-danger-text dash-btn-block"
+              disabled={busy}
+              onClick={() => void handleSignOut()}
+            >
+              {signingOut ? "Signing out..." : "Sign Out"}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

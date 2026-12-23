@@ -1,4 +1,4 @@
-import { type AddEthereumChainParameter, type EIP1193Provider, numberToHex } from "viem";
+import { type AddEthereumChainParameter, type EIP1193Provider, isAddress, numberToHex } from "viem";
 import { base, baseSepolia } from "viem/chains";
 import type { Connector } from "wagmi";
 
@@ -37,10 +37,19 @@ export function isPendingWalletRequestError(error: unknown): boolean {
   );
 }
 
+export function isUnauthorizedWalletError(error: unknown): boolean {
+  return matchesError(error, ({ code, message }) =>
+    code === 4100 || /not been authorized|unauthorized/i.test(message || ""),
+  );
+}
+
 export function formatWalletError(error: unknown, fallback: string): string {
   if (isUserRejectedError(error)) return "Request was rejected in your wallet.";
   if (isPendingWalletRequestError(error)) {
     return "A request is already pending in your wallet app. Open your wallet to approve or cancel it.";
+  }
+  if (isUnauthorizedWalletError(error)) {
+    return "Wallet account is not authorized for this site. Please unlock your wallet or click Connect Wallet to reconnect.";
   }
   const err = error as WalletError | undefined;
   return err?.shortMessage || err?.message || fallback;
@@ -62,6 +71,42 @@ export function detectInjectedWalletName(ethereum: Record<string, unknown> | und
 type WalletProvider = Pick<EIP1193Provider, "request"> & {
   setDefaultChain?: (chain: string) => void | Promise<void>;
 };
+
+export async function ensureWalletAuthorized({
+  connector,
+  expectedAddress,
+  forceRequest = false,
+}: {
+  connector?: Pick<Connector, "getProvider">;
+  expectedAddress?: `0x${string}`;
+  forceRequest?: boolean;
+}): Promise<`0x${string}`> {
+  const provider = await connector?.getProvider?.() as WalletProvider | undefined;
+  if (!provider?.request) {
+    if (expectedAddress) return expectedAddress;
+    throw new Error("Connect your wallet and try again.");
+  }
+
+  const expected = expectedAddress?.toLowerCase();
+  function pickAccount(accounts: unknown) {
+    if (!Array.isArray(accounts)) return null;
+    const valid = accounts.filter((account): account is `0x${string}` =>
+      typeof account === "string" && isAddress(account, { strict: false }),
+    );
+    return valid.find((account) => account.toLowerCase() === expected) ?? valid[0] ?? null;
+  }
+
+  if (!forceRequest) {
+    const current = pickAccount(await provider.request({ method: "eth_accounts" }));
+    if (current && (!expected || current.toLowerCase() === expected)) return current;
+  }
+
+  const requested = pickAccount(await provider.request({ method: "eth_requestAccounts" }));
+  if (!requested) {
+    throw new Error("No authorized wallet account found. Please unlock your wallet and try again.");
+  }
+  return requested;
+}
 
 export async function ensureWalletChain({
   connector,

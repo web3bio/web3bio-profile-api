@@ -106,12 +106,6 @@
   flex-wrap: wrap;
 }
 
-.dash-wallet-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-
 .dash-net-pill {
   display: inline-flex;
   align-items: center;
@@ -376,6 +370,18 @@
     &:hover:not(:disabled) {
       background: #f2f2f2;
       color: $dark-color;
+      text-decoration: none;
+    }
+  }
+
+  &.dash-btn-danger-text {
+    background: transparent;
+    color: #c92a2a;
+    border-color: transparent;
+
+    &:hover:not(:disabled) {
+      background: #fff5f5;
+      color: #a61e1e;
       text-decoration: none;
     }
   }
@@ -816,6 +822,13 @@
 // Wallet Picker Modal (EIP-6963 fallback when Reown Project ID is not set)
 .dash-wallet-modal {
   max-width: 21rem;
+}
+
+.dash-wallet-footer {
+  padding: 0.6rem 1.15rem;
+  padding-bottom: max(0.6rem, env(safe-area-inset-bottom));
+  border-top: 1px solid #ececec;
+  background: #fafafa;
 }
 
 .dash-wallet-list {

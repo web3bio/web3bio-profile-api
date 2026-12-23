@@ -1,9 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
-import { useAccount, useDisconnect, useSignMessage } from "wagmi";
-import { formatWalletError } from "@/utils/billing/walletChain";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useAccount, useSignMessage } from "wagmi";
+import {
+  ensureWalletAuthorized,
+  formatWalletError,
+  isUnauthorizedWalletError,
+} from "@/utils/billing/walletChain";
 import type { PublicBillingConfig } from "@/utils/billing/config";
 import {
   BILLING_PLANS,
@@ -80,9 +84,20 @@ function formatDateTime(unixSeconds: number) {
   }).format(new Date(unixSeconds * 1000));
 }
 
+async function requestSignInNonce(wallet: `0x${string}`) {
+  const res = await fetch("/api/billing/auth/nonce", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wallet }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Could not initialize sign-in.");
+  return data;
+}
+
 export default function DashboardClient() {
-  const { address, isConnected } = useAccount();
-  const { disconnect } = useDisconnect();
+  const { address, isConnected, connector } = useAccount();
+  const wasConnectedRef = useRef(false);
   const { signMessageAsync } = useSignMessage();
   const { openWalletModal } = useWalletModal();
 
@@ -219,6 +234,16 @@ export default function DashboardClient() {
     void loadDashboard(connectedWallet);
   }, [connectedWallet, loadDashboard]);
 
+  useEffect(() => {
+    if (wasConnectedRef.current && !isConnected) {
+      setPendingCheckout(null);
+      setBannerError(null);
+      setDashboard(null);
+      void fetch("/api/billing/auth/logout", { method: "POST" }).catch(() => {});
+    }
+    wasConnectedRef.current = isConnected;
+  }, [isConnected]);
+
   function closePlansModal() {
     setPlansOpen(false);
     if (typeof window !== "undefined") {
@@ -235,23 +260,35 @@ export default function DashboardClient() {
     setSigningIn(true);
     setBannerError(null);
     try {
-      const nonceRes = await fetch("/api/billing/auth/nonce", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ wallet: address }),
+      let signingWallet = await ensureWalletAuthorized({ connector, expectedAddress: address });
+      let nonceData = await requestSignInNonce(signingWallet);
+      const sign = () => signMessageAsync({
+        account: signingWallet,
+        connector,
+        message: nonceData.message,
       });
-      const nonceData = await nonceRes.json();
-      if (!nonceRes.ok) {
-        throw new Error(nonceData.error || "Could not initialize sign-in.");
+      let signature;
+      try {
+        signature = await sign();
+      } catch (err) {
+        if (!isUnauthorizedWalletError(err)) throw err;
+        const reauthorized = await ensureWalletAuthorized({
+          connector,
+          expectedAddress: signingWallet,
+          forceRequest: true,
+        });
+        if (reauthorized.toLowerCase() !== signingWallet.toLowerCase()) {
+          signingWallet = reauthorized;
+          nonceData = await requestSignInNonce(signingWallet);
+        }
+        signature = await sign();
       }
-
-      const signature = await signMessageAsync({ message: nonceData.message });
 
       const verifyRes = await fetch("/api/billing/auth/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          wallet: address,
+          wallet: signingWallet,
           nonce: nonceData.nonce,
           issuedAt: nonceData.issuedAt,
           signature,
@@ -262,24 +299,12 @@ export default function DashboardClient() {
         throw new Error(verifyData.error || "Signature verification failed.");
       }
 
-      await loadDashboard(address.toLowerCase());
+      await loadDashboard(signingWallet.toLowerCase());
     } catch (err) {
       setBannerError(formatWalletError(err, "Wallet sign-in failed."));
     } finally {
       setSigningIn(false);
     }
-  }
-
-  async function handleSignOut() {
-    setPendingCheckout(null);
-    setBannerError(null);
-    try {
-      await fetch("/api/billing/auth/logout", { method: "POST" });
-    } catch {
-      // Ignore network errors on logout.
-    }
-    setDashboard(null);
-    disconnect();
   }
 
   function openCheckout(mode: PaymentModalMode, keyId?: string | null) {
@@ -462,23 +487,14 @@ export default function DashboardClient() {
             </span>
 
             {isConnected && address ? (
-              <div className="dash-wallet-group">
-                <button
-                  type="button"
-                  className="dash-btn dash-btn-secondary dash-btn-sm dash-mono"
-                  onClick={openWalletModal}
-                >
-                  <WalletIcon size={14} />
-                  {shortAddress(address)}
-                </button>
-                <button
-                  type="button"
-                  className="dash-btn dash-btn-ghost dash-btn-sm"
-                  onClick={handleSignOut}
-                >
-                  Sign Out
-                </button>
-              </div>
+              <button
+                type="button"
+                className="dash-btn dash-btn-secondary dash-btn-sm dash-mono"
+                onClick={openWalletModal}
+              >
+                <WalletIcon size={14} />
+                {shortAddress(address)}
+              </button>
             ) : (
               <button
                 type="button"

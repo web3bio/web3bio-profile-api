@@ -50,8 +50,10 @@ import {
 } from "@/utils/billing/session";
 import {
   detectInjectedWalletName,
+  ensureWalletAuthorized,
   ensureWalletChain,
   formatWalletError,
+  isUnauthorizedWalletError,
 } from "@/utils/billing/walletChain";
 
 const migrationDir = join(__dirname, "../migrations");
@@ -567,6 +569,60 @@ describe("Billing D1 service & auth isolation", () => {
         keyId: created.key.id,
       }),
     ).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("Wallet authorization", () => {
+  const expectedAddress = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const other = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const request = jest.fn();
+  const connector = { getProvider: async () => ({ request }) };
+
+  beforeEach(() => {
+    request.mockReset();
+  });
+
+  it.each([
+    { code: 4100 },
+    { cause: { code: 4100 } },
+    { message: "The requested method and/or account has not been authorized by the user." },
+  ])("explains how to restore wallet access for %j", (error) => {
+    expect(isUnauthorizedWalletError(error)).toBe(true);
+    expect(formatWalletError(error, "Failed")).toBe(
+      "Wallet account is not authorized for this site. Please unlock your wallet or click Connect Wallet to reconnect.",
+    );
+  });
+
+  it("uses the expected account regardless of case or position without prompting", async () => {
+    const authorized = "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    request.mockResolvedValueOnce([other, authorized]);
+    await expect(ensureWalletAuthorized({ connector, expectedAddress })).resolves.toBe(authorized);
+    expect(request.mock.calls).toEqual([[{ method: "eth_accounts" }]]);
+  });
+
+  it.each([{ current: [] }, { current: [other] }])(
+    "requests access when the expected account is absent from $current",
+    async ({ current }) => {
+      request.mockResolvedValueOnce(current).mockResolvedValueOnce([other, expectedAddress]);
+      await expect(ensureWalletAuthorized({ connector, expectedAddress })).resolves.toBe(expectedAddress);
+      expect(request.mock.calls).toEqual([
+        [{ method: "eth_accounts" }],
+        [{ method: "eth_requestAccounts" }],
+      ]);
+    },
+  );
+
+  it("forces reauthorization and returns the newly selected account", async () => {
+    request.mockResolvedValueOnce([other]);
+    await expect(ensureWalletAuthorized({ connector, expectedAddress, forceRequest: true }))
+      .resolves.toBe(other);
+    expect(request.mock.calls).toEqual([[{ method: "eth_requestAccounts" }]]);
+  });
+
+  it("stops when the wallet returns no valid accounts", async () => {
+    request.mockResolvedValueOnce([]).mockResolvedValueOnce([null, "0x"]);
+    await expect(ensureWalletAuthorized({ connector, expectedAddress }))
+      .rejects.toThrow("No authorized wallet account found");
   });
 });
 
