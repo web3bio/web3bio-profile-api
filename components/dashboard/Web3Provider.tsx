@@ -21,6 +21,7 @@ import {
   WagmiProvider,
   type Connector,
 } from "wagmi";
+import { detectInjectedWalletName, formatWalletError } from "@/utils/billing/walletChain";
 import { AlertIcon, CloseIcon, ExternalLinkIcon, WalletIcon } from "./Icons";
 
 interface WalletModalContextValue {
@@ -79,16 +80,19 @@ function WalletPickerModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, isPending, onClose]);
 
+  const ethereum = typeof window !== "undefined"
+    ? (window as { ethereum?: Record<string, unknown> }).ethereum
+    : undefined;
   const walletChoices = useMemo(() => {
     const discovered = connectors.filter((c) => c.id !== "injected");
-    const list = discovered.length > 0 ? discovered : [...connectors];
+    const list = discovered.length > 0 || !ethereum ? discovered : [...connectors];
     // Put MetaMask first if installed.
     return list.sort((a, b) => {
       const aMeta = a.name.toLowerCase().includes("metamask") ? 0 : 1;
       const bMeta = b.name.toLowerCase().includes("metamask") ? 0 : 1;
       return aMeta - bMeta;
     });
-  }, [connectors]);
+  }, [connectors, ethereum]);
 
   if (!open) return null;
 
@@ -102,12 +106,7 @@ function WalletPickerModal({
       await connectAsync({ connector });
       onClose();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to connect wallet.";
-      setError(
-        msg.includes("User rejected")
-          ? "Connection request was rejected in your wallet."
-          : msg,
-      );
+      setError(formatWalletError(err, "Failed to connect wallet."));
     } finally {
       setConnectingUid(null);
     }
@@ -150,7 +149,11 @@ function WalletPickerModal({
         <div className="dash-modal-body">
           {walletChoices.length === 0 ? (
             <div className="dash-wallet-empty">
-              <p>No browser wallet detected.</p>
+              <p>
+                No browser wallet detected. Open this page in the built-in
+                browser of MetaMask, OKX, Trust Wallet, or Coinbase Wallet,
+                or install a wallet extension.
+              </p>
               <a
                 href="https://metamask.io/download/"
                 target="_blank"
@@ -190,7 +193,9 @@ function WalletPickerModal({
                         </span>
                       )}
                       <span className="dash-wallet-option-name">
-                        {connector.name}
+                        {connector.id === "injected"
+                          ? detectInjectedWalletName(ethereum)
+                          : connector.name}
                       </span>
                     </span>
                     <span className="dash-wallet-option-tag">

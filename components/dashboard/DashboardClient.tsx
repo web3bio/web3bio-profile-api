@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useAccount, useDisconnect, useSignMessage } from "wagmi";
+import { formatWalletError } from "@/utils/billing/walletChain";
 import type { PublicBillingConfig } from "@/utils/billing/config";
 import {
   BILLING_PLANS,
@@ -263,12 +264,7 @@ export default function DashboardClient() {
 
       await loadDashboard(address.toLowerCase());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Wallet sign-in failed.";
-      setBannerError(
-        msg.includes("User rejected")
-          ? "Sign-in request was rejected in your wallet."
-          : msg,
-      );
+      setBannerError(formatWalletError(err, "Wallet sign-in failed."));
     } finally {
       setSigningIn(false);
     }

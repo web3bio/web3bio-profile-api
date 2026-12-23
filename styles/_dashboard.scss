@@ -636,7 +636,8 @@
   position: relative;
   width: 100%;
   max-width: 52rem; // 1040px
-  max-height: 92vh;
+  max-height: 90vh;
+  max-height: 90dvh;
   overflow-y: auto;
   background: $light-color;
   border-radius: 0.85rem;
@@ -909,6 +910,7 @@
   width: 100%;
   max-width: 24rem;
   max-height: 90vh;
+  max-height: 90dvh;
   background: $light-color;
   border-radius: 0.7rem;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
@@ -944,6 +946,7 @@
 }
 
 .dash-modal-body {
+  -webkit-overflow-scrolling: touch;
   padding: 1rem 1.15rem;
   overflow-y: auto;
   display: flex;
@@ -957,10 +960,12 @@
 
 .dash-modal-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 0.5rem;
   padding: 0.8rem 1.15rem;
+  padding-bottom: max(0.8rem, env(safe-area-inset-bottom));
   border-top: 1px solid #ececec;
   background: #fafafa;
 }

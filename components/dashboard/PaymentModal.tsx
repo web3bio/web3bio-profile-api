@@ -9,6 +9,7 @@ import {
   useSwitchChain,
   useWriteContract,
 } from "wagmi";
+import { ensureWalletChain, formatWalletError } from "@/utils/billing/walletChain";
 import type { PublicBillingConfig } from "@/utils/billing/config";
 import {
   formatCredits,
@@ -58,6 +59,7 @@ interface PaymentModalProps {
 
 type CheckoutStage =
   | "idle"
+  | "switching_network"
   | "signing_tx"
   | "confirming"
   | "error"
@@ -100,9 +102,9 @@ export default function PaymentModal({
   onClose,
   onSuccess,
 }: PaymentModalProps) {
-  const { address, chainId: activeChainId } = useAccount();
+  const { address, chainId: activeChainId, connector } = useAccount();
   const publicClient = usePublicClient({ chainId: config.chainId });
-  const { switchChainAsync, isPending: switchingChain } = useSwitchChain();
+  const { switchChainAsync } = useSwitchChain();
   const { writeContractAsync } = useWriteContract();
 
   const plan = config.plans.find((item) => item.id === "plus")!;
@@ -113,6 +115,7 @@ export default function PaymentModal({
   const [keyName, setKeyName] = useState("");
   const [selectedKeyId, setSelectedKeyId] = useState("");
   const [stage, setStage] = useState<CheckoutStage>("idle");
+  const [addingChain, setAddingChain] = useState(false);
   const [transaction, setTransaction] = useState<PendingTx | null>(null);
   const txHash = transaction?.txHash;
   const [confirmations, setConfirmations] = useState(0);
@@ -259,20 +262,19 @@ export default function PaymentModal({
     if (open && !isAuthenticated && !revealedKey) onClose();
   }, [open, isAuthenticated, revealedKey, onClose]);
 
+  const busy = stage === "switching_network" || stage === "signing_tx" || stage === "confirming";
+  const closeLocked = busy || Boolean(revealedKey);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || closeLocked) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      const locked =
-        stage === "signing_tx" ||
-        stage === "confirming" ||
-        Boolean(revealedKey);
-      if (event.key === "Escape" && !locked) {
+      if (event.key === "Escape") {
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, stage, revealedKey, onClose]);
+  }, [open, closeLocked, onClose]);
 
   if (!open || !plan.available || !plan.priceRaw || !plan.credits) return null;
 
@@ -281,8 +283,6 @@ export default function PaymentModal({
   const balanceRaw = typeof rawBalance === "bigint" ? rawBalance : null;
   const hasEnoughUsdc = balanceRaw === null ? true : balanceRaw >= requiredRaw;
   const wrongChain = activeChainId !== config.chainId;
-  const busy = stage === "signing_tx" || stage === "confirming";
-  const closeLocked = busy || Boolean(revealedKey);
 
   const curlExample = revealedKey
     ? `curl -H "X-API-KEY: Bearer ${revealedKey}" ${apiBaseUrl}/quota`
@@ -320,21 +320,20 @@ export default function PaymentModal({
 
     setError(null);
 
-    if (wrongChain) {
-      try {
-        await switchChainAsync({ chainId: config.chainId });
-      } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : `Switch your wallet network to ${config.chainName} to pay.`,
-        );
-      }
-      return;
-    }
-
-    setStage("signing_tx");
+    setStage("switching_network");
+    setAddingChain(false);
     try {
+      await ensureWalletChain({
+        connector,
+        chainId: config.chainId,
+        chainName: config.chainName,
+        explorerUrl: config.explorerUrl,
+        switchChainAsync,
+        onAddingChain: () => setAddingChain(true),
+      });
+      if (cancelledRef.current) return;
+
+      setStage("signing_tx");
       const hash = await writeContractAsync({
         address: config.usdcAddress,
         abi: erc20Abi,
@@ -363,13 +362,8 @@ export default function PaymentModal({
       await claimTransaction(tx);
     } catch (err) {
       setStage("idle");
-      const msg =
-        err instanceof Error ? err.message : "Transaction was cancelled.";
-      setError(
-        msg.includes("User rejected")
-          ? "Transaction signature was rejected in your wallet."
-          : msg,
-      );
+      setAddingChain(false);
+      setError(formatWalletError(err, "Transaction was cancelled."));
     }
   }
 
@@ -629,7 +623,12 @@ export default function PaymentModal({
                 </div>
                 <div className="dash-summary-row">
                   <span>Network</span>
-                  <span>{config.chainName} (Chain ID {config.chainId})</span>
+                  <span>
+                    {config.chainName} (Chain ID {config.chainId})
+                    {wrongChain && stage === "idle" && (
+                      <small className="dash-hint"> (auto-switches on pay)</small>
+                    )}
+                  </span>
                 </div>
                 <div className="dash-summary-row">
                   <span>Treasury Recipient</span>
@@ -700,19 +699,21 @@ export default function PaymentModal({
                 </div>
               )}
 
-              {(stage === "signing_tx" ||
-                stage === "confirming" ||
-                txHash) && (
+              {(busy || txHash) && (
                 <ol className="dash-steps" aria-live="polite">
                   <li
-                    className={`dash-step ${step1Done ? "is-done" : stage === "signing_tx" ? "is-active" : ""}`}
+                    className={`dash-step ${step1Done ? "is-done" : busy ? "is-active" : ""}`}
                   >
                     <span className="dash-step-dot">
                       {step1Done ? <CheckIcon size={12} /> : "1"}
                     </span>
                     <div>
                       <strong>Confirm {price} USDC transfer</strong>
-                      <span>Approve ERC-20 transfer in your wallet</span>
+                      <span>
+                        {stage === "switching_network"
+                          ? "Approve network switch / add & USDC transfer in your wallet"
+                          : "Approve ERC-20 transfer in your wallet"}
+                      </span>
                     </div>
                   </li>
                   <li
@@ -811,22 +812,17 @@ export default function PaymentModal({
                 type="button"
                 className="dash-btn dash-btn-primary"
                 onClick={handleSubmitPayment}
-                disabled={
-                  busy ||
-                  switchingChain ||
-                  !config.billingReady ||
-                  (!wrongChain && !hasEnoughUsdc)
-                }
+                disabled={busy || !config.billingReady || !hasEnoughUsdc}
               >
-                {switchingChain
-                  ? "Switching network..."
-                  : stage === "confirming"
-                    ? `Confirming (${confirmations}/${config.minConfirmations})...`
-                    : stage === "signing_tx"
-                      ? "Confirm in Wallet..."
-                      : wrongChain
-                        ? `Switch to ${config.chainName}`
-                        : `Pay ${price} USDC`}
+                {stage === "switching_network"
+                  ? addingChain
+                    ? `Adding ${config.chainName}...`
+                    : `Switching to ${config.chainName}...`
+                  : stage === "signing_tx"
+                    ? "Confirm in Wallet..."
+                    : stage === "confirming"
+                      ? `Confirming (${confirmations}/${config.minConfirmations})...`
+                      : `Pay ${price} USDC`}
               </button>
             </>
           )}

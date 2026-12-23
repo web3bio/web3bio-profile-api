@@ -48,6 +48,11 @@ import {
   signDashboardSession,
   verifyDashboardSession,
 } from "@/utils/billing/session";
+import {
+  detectInjectedWalletName,
+  ensureWalletChain,
+  formatWalletError,
+} from "@/utils/billing/walletChain";
 
 const migrationDir = join(__dirname, "../migrations");
 const migrations = readdirSync(migrationDir)
@@ -562,5 +567,142 @@ describe("Billing D1 service & auth isolation", () => {
         keyId: created.key.id,
       }),
     ).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("Payment wallet network", () => {
+  const target = {
+    chainId: 84532,
+    chainName: "Base Sepolia",
+    explorerUrl: "https://sepolia.basescan.org",
+    pollAttempts: 3,
+    pollIntervalMs: 0,
+  };
+  const switchRequest = {
+    method: "wallet_switchEthereumChain",
+    params: [{ chainId: "0x14a34" }],
+  };
+
+  it.each(["0x14a34", "84532", 84532])("keeps the active network %s", async (id) => {
+    const request = jest.fn().mockResolvedValue(id);
+    const setDefaultChain = jest.fn();
+    const connector = { getProvider: async () => ({ request, setDefaultChain }) };
+    await ensureWalletChain({ ...target, connector });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith({ method: "eth_chainId" });
+    expect(setDefaultChain).toHaveBeenCalledWith("eip155:84532");
+  });
+
+  it.each([
+    { code: 4902 },
+    { code: -32603, data: { originalError: { code: 4902 } } },
+  ])("adds Base Sepolia with public RPC details on %j", async (error) => {
+    const request = jest.fn()
+      .mockResolvedValueOnce("0x1")
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue("0x14a34");
+    const connector = { getProvider: async () => ({ request }) };
+    const onAddingChain = jest.fn();
+    await ensureWalletChain({ ...target, connector, onAddingChain });
+    expect(onAddingChain).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenNthCalledWith(2, switchRequest);
+    expect(request).toHaveBeenNthCalledWith(3, {
+      method: "wallet_addEthereumChain",
+      params: [{
+        chainId: "0x14a34",
+        chainName: "Base Sepolia",
+        nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 },
+        rpcUrls: ["https://sepolia.base.org"],
+        blockExplorerUrls: ["https://sepolia.basescan.org"],
+      }],
+    });
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("switches after add and waits for a delayed chain ID without chainChanged", async () => {
+    const request = jest.fn()
+      .mockResolvedValueOnce("0x1")
+      .mockRejectedValueOnce({ code: -32603, message: "Unrecognized chain ID" })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("0x1")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce("0x1")
+      .mockResolvedValueOnce("0x14a34");
+    const setDefaultChain = jest.fn().mockRejectedValue(new Error("Unsupported"));
+    const connector = { getProvider: async () => ({ request, setDefaultChain }) };
+    await ensureWalletChain({ ...target, connector });
+    expect(request.mock.calls.map(([rpc]) => rpc.method)).toEqual([
+      "eth_chainId", "wallet_switchEthereumChain", "wallet_addEthereumChain",
+      "eth_chainId", "wallet_switchEthereumChain", "eth_chainId", "eth_chainId",
+    ]);
+    expect(setDefaultChain).toHaveBeenCalledWith("eip155:84532");
+  });
+
+  it.each([
+    { code: 4001 },
+    { message: "User denied" },
+    { code: -32002 },
+    { data: { originalError: { code: 4001 } } },
+    { cause: { message: "Request already pending" } },
+  ])("stops without an add prompt on %j", async (error) => {
+    const request = jest.fn().mockResolvedValueOnce(1).mockRejectedValue(error);
+    const connector = { getProvider: async () => ({ request }) };
+    await expect(ensureWalletChain({ ...target, connector })).rejects.toBe(error);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(switchRequest);
+  });
+
+  it("stops polling a wallet that never switches", async () => {
+    const request = jest.fn().mockResolvedValue("0x1");
+    const getProvider = jest.fn().mockRejectedValueOnce(new Error()).mockResolvedValue({ request });
+    await expect(ensureWalletChain({ ...target, connector: { getProvider } }))
+      .rejects.toThrow("Please add or enable Base Sepolia (Chain ID 84532)");
+    expect(getProvider).toHaveBeenLastCalledWith();
+    expect(request).toHaveBeenCalledTimes(2 + target.pollAttempts);
+  });
+
+  it("passes Base mainnet metadata to wagmi without a request provider", async () => {
+    const switchChainAsync = jest.fn();
+    await ensureWalletChain({ chainId: 8453, chainName: "", explorerUrl: "", switchChainAsync });
+    expect(switchChainAsync).toHaveBeenCalledWith({
+      chainId: 8453,
+      addEthereumChainParameter: {
+        chainName: "Base",
+        nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+        rpcUrls: ["https://mainnet.base.org"],
+        blockExplorerUrls: ["https://basescan.org"],
+      },
+    });
+  });
+});
+
+describe("Mobile wallet display", () => {
+  it.each([
+    ["isMetaMask", "MetaMask"],
+    ["isOkxWallet", "OKX Wallet"],
+    ["isOKExWallet", "OKX Wallet"],
+    ["isTrust", "Trust Wallet"],
+    ["isTrustWallet", "Trust Wallet"],
+    ["isTokenPocket", "TokenPocket"],
+    ["isImToken", "imToken"],
+    ["isCoinbaseWallet", "Coinbase Wallet"],
+    ["isRabby", "Rabby Wallet"],
+    ["isBitKeep", "Bitget Wallet"],
+    ["isBitget", "Bitget Wallet"],
+    ["isPhantom", "Phantom"],
+  ])("recognizes %s even with MetaMask compatibility", (flag, name) => {
+    expect(detectInjectedWalletName({ [flag]: true, isMetaMask: true })).toBe(name);
+  });
+
+  it("uses concise wallet errors and fallback labels", () => {
+    expect(detectInjectedWalletName(undefined)).toBe("Browser Wallet");
+    expect(formatWalletError({ cause: { code: "ACTION_REJECTED" } }, "Failed"))
+      .toBe("Request was rejected in your wallet.");
+    expect(formatWalletError({ data: { originalError: { code: -32002 } } }, "Failed"))
+      .toBe("A request is already pending in your wallet app. Open your wallet to approve or cancel it.");
+    expect(formatWalletError({ shortMessage: "Short", message: "Raw\nRPC" }, "Failed")).toBe("Short");
+    expect(formatWalletError(new Error("Offline"), "Failed")).toBe("Offline");
+    expect(formatWalletError(null, "Failed")).toBe("Failed");
   });
 });
