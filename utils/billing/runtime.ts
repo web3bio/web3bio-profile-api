@@ -74,12 +74,16 @@ export async function getBillingRuntime(): Promise<BillingRuntime> {
 }
 
 export function enforceSameOrigin(req: NextRequest): void {
-  if (req.headers.get("sec-fetch-site")?.toLowerCase() !== "cross-site") {
+  const site = req.headers.get("sec-fetch-site")?.toLowerCase();
+  if (site === undefined || site === "same-origin") {
     const origin = req.headers.get("origin");
     if (origin === null) return;
-    const host =
-      req.headers.get("x-forwarded-host") || req.headers.get("host") || req.nextUrl.host;
-    if (URL.parse(origin)?.host.toLowerCase() === host.toLowerCase()) return;
+    const host = (req.headers.get("host") || req.nextUrl.host).toLowerCase();
+    try {
+      if (new URL(origin).host.toLowerCase() === host) return;
+    } catch {
+      // Malformed origins are forbidden too.
+    }
   }
   throw new BillingServiceError(
     403,

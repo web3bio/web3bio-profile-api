@@ -11,14 +11,16 @@ const nextConfig = {
   poweredByHeader: false,
   compress: true,
 
-  // Rewrite all paths to /api/ for API routing
+  // Match native dynamic routes before trying public API aliases.
   async rewrites() {
-    return [
-      {
-        source: "/:path*",
-        destination: "/api/:path*",
-      },
-    ];
+    return {
+      fallback: [
+        {
+          source: "/:path*",
+          destination: "/api/:path*",
+        },
+      ],
+    };
   },
 
   // Redirect /api to root

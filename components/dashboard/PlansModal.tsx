@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import type { PublicBillingConfig } from "@/utils/billing/config";
 import { formatCredits, formatUsdcRaw } from "@/utils/billing/plans";
-import { ArrowRightIcon, CheckIcon, CloseIcon, ExternalLinkIcon } from "./Icons";
+import { ArrowRightIcon, BaseChainIcon, CheckIcon, CloseIcon, ExternalLinkIcon } from "./Icons";
 
 interface PlansModalProps {
   open: boolean;
@@ -67,7 +67,11 @@ export default function PlansModal({
             API Plans
           </h2>
           <p className="dash-plans-subtitle">
-            Prepaid credits on {config.chainName} · Never expire
+            Prepaid credits on{" "}
+            <span className="dash-chain-inline">
+              <BaseChainIcon size={13} />{config.chainName}
+            </span>{" "}
+            · Never expire
           </p>
         </div>
 
@@ -104,7 +108,10 @@ export default function PlansModal({
                     <strong className="dash-mono">
                       {formatUsdcRaw(plan.priceRaw)} USDC
                     </strong>{" "}
-                    · {config.chainName}
+                    ·{" "}
+                    <span className="dash-chain-inline">
+                      <BaseChainIcon size={13} />{config.chainName}
+                    </span>
                   </>
                 ) : (
                   plan.subline

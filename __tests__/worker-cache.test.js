@@ -550,6 +550,15 @@ describe("Worker API", () => {
     expect(jwtVerify).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["/billing/%2e%2e/wallet/vitalik.eth", 403],
+    ["/dashboard/%2e%2e/profile/twitter,suji_yan", 401],
+    ["/api/billing/%2e%2e%2fwallet/vitalik.eth", 403],
+  ])("keeps traversal through %s behind the API guard", async (path, status) => {
+    expect((await request(path)).status).toBe(status);
+    expect(openNextHandler.fetch).not.toHaveBeenCalled();
+  });
+
   it("meters keyed HEAD and 204 responses and keeps public assets outside billing", async () => {
     for (const path of [
       "/",

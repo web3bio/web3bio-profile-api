@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import {
   billingJson,
   enforceBillingRateLimit,
+  enforceSameOrigin,
   getBillingRuntime,
   handleBillingError,
   readBoundedJson,
@@ -14,6 +15,7 @@ import {
 
 export async function POST(req: NextRequest) {
   try {
+    enforceSameOrigin(req);
     const { db, config, rateLimit } = await getBillingRuntime();
     await enforceBillingRateLimit(req, rateLimit, "billing-auth");
     if (!config.jwtKey) {

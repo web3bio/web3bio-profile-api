@@ -22,6 +22,7 @@ import type {
 } from "@/utils/billing/service";
 import {
   AlertIcon,
+  BaseChainIcon,
   CheckIcon,
   CloseIcon,
   CopyIcon,
@@ -628,7 +629,10 @@ export default function PaymentModal({
                 <div className="dash-summary-row">
                   <span>Network</span>
                   <span>
-                    {config.chainName} (Chain ID {config.chainId})
+                    <span className="dash-chain-inline">
+                      <BaseChainIcon size={13} />{config.chainName}
+                    </span>{" "}
+                    (Chain ID {config.chainId})
                     {wrongChain && stage === "idle" && (
                       <small className="dash-hint"> (auto-switches on pay)</small>
                     )}

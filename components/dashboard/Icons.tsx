@@ -21,6 +21,25 @@ function BaseIcon({ size = 16, children, ...props }: IconProps) {
   );
 }
 
+export function BaseChainIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <BaseIcon size={size} stroke="none" {...props}>
+      <circle cx="12" cy="12" r="12" fill="#0052FF" />
+      <path fill="white" d="M4.54 11.25a7.5 7.5 0 1 1 0 1.5H12v-1.5Z" />
+    </BaseIcon>
+  );
+}
+
+export function MoreHorizontalIcon(props: IconProps) {
+  return (
+    <BaseIcon stroke="none" fill="currentColor" {...props}>
+      <circle cx="5" cy="12" r="1.5" />
+      <circle cx="12" cy="12" r="1.5" />
+      <circle cx="19" cy="12" r="1.5" />
+    </BaseIcon>
+  );
+}
+
 export function KeyIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

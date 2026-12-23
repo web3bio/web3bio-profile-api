@@ -3,10 +3,17 @@ import { join } from "node:path";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { jwtVerify } from "jose";
 import { NextRequest } from "next/server";
+import { POST as verify } from "@/app/api/billing/auth/verify/route";
+import { GET as getKeys } from "@/app/api/billing/keys/route";
+import { verifyWalletSignature } from "@/utils/billing/chain";
 import { GET as getQuota } from "@/app/api/quota/route";
 import { enforceSameOrigin } from "@/utils/billing/runtime";
 
 jest.mock("@opennextjs/cloudflare", () => ({ getCloudflareContext: jest.fn() }));
+jest.mock("../utils/billing/chain", () => ({
+  ...jest.requireActual("../utils/billing/chain"),
+  verifyWalletSignature: jest.fn(),
+}));
 
 interface SqliteStatementLike {
   columns(): unknown[];
@@ -35,13 +42,13 @@ import {
   claimUsdcPayment,
   consumeAuthNonce,
   type D1DatabaseLike,
-  hasActiveAuthNonce,
   issueAuthNonce,
   listWalletDashboard,
   renameWalletKey,
   rotateWalletKey,
 } from "@/utils/billing/service";
 import {
+  DASHBOARD_SESSION_COOKIE,
   hashCanonicalApiKey,
   mintApiKeyJwt,
   parseCookie,
@@ -143,23 +150,61 @@ describe("Billing D1 service & auth isolation", () => {
     expect(parseCookie("other=x; session=%E0%A4%A", "session")).toBeNull();
   });
 
-  it("accepts same-origin billing mutations, including forwarded hosts", () => {
+  it("accepts same-origin billing mutations, using the request host", () => {
     const origin = "https://api.web3.bio";
     enforceSameOrigin(new NextRequest(origin, { headers: { origin } }));
     enforceSameOrigin(new NextRequest("http://localhost:3000", {
-      headers: { origin, "x-forwarded-host": "API.WEB3.BIO" },
+      headers: { origin, host: "API.WEB3.BIO", "sec-fetch-site": "same-origin" },
     }));
   });
 
   it.each<Record<string, string>>([
     { origin: "https://other.example" },
     { origin: "invalid" },
+    { origin: "https://other.example", host: "api.web3.bio", "x-forwarded-host": "other.example" },
+    { "sec-fetch-site": "same-site" },
     { origin: "https://api.web3.bio", "sec-fetch-site": "cross-site" },
   ])("rejects cross-origin billing mutations with %j", (headers) => {
     const req = new NextRequest("https://api.web3.bio", { headers });
     expect(() => enforceSameOrigin(req)).toThrow(
       expect.objectContaining({ status: 403, code: "CROSS_ORIGIN_FORBIDDEN" }),
     );
+  });
+
+  it("consumes the challenge before a failed signature can be retried", async () => {
+    const domain = "api.web3.bio";
+    const { nonce, issuedAt } = await issueAuthNonce({
+      db, wallet: walletA, domain, chainId: config.chainId,
+    });
+    const context = { env: { QUOTA_DB: db, JWT_KEY: jwtKey } };
+    (getCloudflareContext as jest.Mock).mockResolvedValueOnce(context).mockResolvedValueOnce(context);
+    jest.mocked(verifyWalletSignature).mockResolvedValue(false);
+    const attempt = () => verify(new NextRequest(`https://${domain}/api/billing/auth/verify`, {
+      method: "POST",
+      body: JSON.stringify({ wallet: walletA, nonce, issuedAt, signature: "0xab" }),
+    }));
+
+    expect(await (await attempt()).json()).toMatchObject({ code: "INVALID_SIGNATURE" });
+    expect(await (await attempt()).json()).toMatchObject({ code: "INVALID_NONCE" });
+    expect(verifyWalletSignature).toHaveBeenCalledTimes(1);
+  });
+
+  it("rate-limits key reads after session validation and before D1", async () => {
+    const limit = jest.fn().mockResolvedValue({ success: false });
+    const batch = jest.spyOn(db, "batch");
+    const context = { env: { QUOTA_DB: db, JWT_KEY: jwtKey, API_RATE_LIMIT: { limit } } };
+    (getCloudflareContext as jest.Mock).mockResolvedValueOnce(context).mockResolvedValueOnce(context);
+    const url = "https://api.web3.bio/api/billing/keys";
+    expect((await getKeys(new NextRequest(url))).status).toBe(401);
+    expect(limit).not.toHaveBeenCalled();
+
+    const cookie = `${DASHBOARD_SESSION_COOKIE}=${await signDashboardSession(walletA, jwtKey)}`;
+    const response = await getKeys(new NextRequest(url, {
+      headers: { cookie, "cf-connecting-ip": "192.0.2.1" },
+    }));
+    expect(response.status).toBe(429);
+    expect(limit).toHaveBeenCalledWith({ key: "billing-read:192.0.2.1" });
+    expect(batch).not.toHaveBeenCalled();
   });
 
   it("returns the signed key’s balance from the dev quota route without charging it", async () => {
@@ -217,14 +262,6 @@ describe("Billing D1 service & auth isolation", () => {
 
     expect(issued.message).toContain(walletA);
     expect(issued.message).toContain(issued.nonce);
-    expect(
-      await hasActiveAuthNonce({
-        db,
-        wallet: walletA,
-        nonce: issued.nonce,
-        nowSec: now + 10,
-      }),
-    ).toBe(true);
 
     // Wrong wallet cannot consume
     expect(
@@ -246,13 +283,13 @@ describe("Billing D1 service & auth isolation", () => {
       }),
     ).toBe(true);
 
-    // Replay is rejected
+    // Replay is rejected even within the same second
     expect(
       await consumeAuthNonce({
         db,
         wallet: walletA,
         nonce: issued.nonce,
-        nowSec: now + 11,
+        nowSec: now + 10,
       }),
     ).toBe(false);
 

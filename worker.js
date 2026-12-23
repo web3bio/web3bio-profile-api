@@ -300,9 +300,12 @@ const handler = {
     request = withClientIpHeader(request, clientIp);
     const url = new URL(request.url);
     const path = policyPath(url.pathname);
-    if (url.pathname === "/" || /^\/api\/?$/i.test(url.pathname) ||
-        path === "/dashboard" || path.startsWith("/dashboard/") ||
-        path === "/billing" || path.startsWith("/billing/") ||
+    const dashboardPath = path === "/dashboard" || path.startsWith("/dashboard/") ||
+      path === "/billing" || path.startsWith("/billing/");
+    if (dashboardPath && (/\/\.{1,2}(?:\/|$)/.test(path) || /%2e/i.test(url.pathname))) {
+      return forbidden("Invalid path");
+    }
+    if (url.pathname === "/" || /^\/api\/?$/i.test(url.pathname) || dashboardPath ||
         url.pathname === "/_next" || url.pathname.startsWith("/_next/") || STATIC_PATHS.has(url.pathname)) {
       return openNextHandler.fetch(request, env, ctx);
     }

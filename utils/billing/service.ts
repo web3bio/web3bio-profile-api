@@ -151,24 +151,6 @@ export async function issueAuthNonce(params: {
   return { nonce, message, issuedAt, expiresAt };
 }
 
-export async function hasActiveAuthNonce(params: {
-  db: D1DatabaseLike;
-  wallet: `0x${string}`;
-  nonce: string;
-  nowSec?: number;
-}): Promise<boolean> {
-  const now = nowUnixSeconds(params.nowSec);
-  const row = await params.db
-    .prepare(
-      `SELECT nonce FROM auth_nonces
-       WHERE nonce = ?1 AND wallet = ?2 AND used_at IS NULL AND expires_at > ?3
-       LIMIT 1`,
-    )
-    .bind(params.nonce, params.wallet, now)
-    .first<{ nonce: string }>();
-  return Boolean(row?.nonce);
-}
-
 export async function consumeAuthNonce(params: {
   db: D1DatabaseLike;
   wallet: `0x${string}`;
@@ -176,21 +158,15 @@ export async function consumeAuthNonce(params: {
   nowSec?: number;
 }): Promise<boolean> {
   const now = nowUnixSeconds(params.nowSec);
-  const [, selected] = await params.db.batch<{ nonce: string }>([
-    params.db
-      .prepare(
-        `UPDATE auth_nonces SET used_at = ?1
-         WHERE nonce = ?2 AND wallet = ?3 AND used_at IS NULL AND expires_at > ?1`,
-      )
-      .bind(now, params.nonce, params.wallet),
-    params.db
-      .prepare(
-        `SELECT nonce FROM auth_nonces
-         WHERE nonce = ?1 AND wallet = ?2 AND used_at = ?3`,
-      )
-      .bind(params.nonce, params.wallet, now),
-  ]);
-  return selected.results.length === 1;
+  const consumed = await params.db
+    .prepare(
+      `UPDATE auth_nonces SET used_at = ?1
+       WHERE nonce = ?2 AND wallet = ?3 AND used_at IS NULL AND expires_at > ?1
+       RETURNING nonce`,
+    )
+    .bind(now, params.nonce, params.wallet)
+    .first();
+  return consumed !== null;
 }
 
 export async function listWalletDashboard(

@@ -4,6 +4,7 @@ import { verifyWalletSignature } from "@/utils/billing/chain";
 import {
   billingJson,
   enforceBillingRateLimit,
+  enforceSameOrigin,
   getBillingRuntime,
   handleBillingError,
   isSecureRequest,
@@ -12,7 +13,6 @@ import {
 import {
   BillingServiceError,
   consumeAuthNonce,
-  hasActiveAuthNonce,
   requireValidWallet,
 } from "@/utils/billing/service";
 import {
@@ -25,6 +25,7 @@ const HEX_SIGNATURE_RE = /^0x[0-9a-fA-F]+$/;
 
 export async function POST(req: NextRequest) {
   try {
+    enforceSameOrigin(req);
     const { db, config, rateLimit } = await getBillingRuntime();
     await enforceBillingRateLimit(req, rateLimit, "billing-auth");
 
@@ -58,8 +59,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const nonceActive = await hasActiveAuthNonce({ db, wallet, nonce });
-    if (!nonceActive) {
+    // Only one attempt per challenge can reach ERC-1271 verification.
+    const consumed = await consumeAuthNonce({ db, wallet, nonce });
+    if (!consumed) {
       throw new BillingServiceError(
         401,
         "INVALID_NONCE",
@@ -76,7 +78,6 @@ export async function POST(req: NextRequest) {
       issuedAt,
     });
 
-    // Verify signature first (zero-RPC CPU path for EOA) before consuming nonce.
     const validSignature = await verifyWalletSignature({
       address: wallet,
       message: expectedMessage,
@@ -90,15 +91,6 @@ export async function POST(req: NextRequest) {
         401,
         "INVALID_SIGNATURE",
         "Wallet signature verification failed. Please sign the login prompt again.",
-      );
-    }
-
-    const consumed = await consumeAuthNonce({ db, wallet, nonce });
-    if (!consumed) {
-      throw new BillingServiceError(
-        401,
-        "INVALID_NONCE",
-        "Sign-in challenge expired or already used. Please try signing in again.",
       );
     }
 

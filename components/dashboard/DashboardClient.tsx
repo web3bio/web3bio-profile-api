@@ -26,11 +26,13 @@ import type {
 } from "@/utils/billing/service";
 import {
   AlertIcon,
+  BaseChainIcon,
   CheckIcon,
   CopyIcon,
   EditIcon,
   ExternalLinkIcon,
   KeyIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   RotateIcon,
   SearchIcon,
@@ -137,6 +139,55 @@ export default function DashboardClient() {
     null,
   );
   const [copiedCurlId, setCopiedCurlId] = useState<string | null>(null);
+
+  const [openMenu, setOpenMenu] = useState<{
+    keyId: string;
+    top: number;
+    right: number;
+    openUp: boolean;
+  } | null>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+
+  function toggleMenu(keyId: string, trigger: HTMLButtonElement) {
+    if (openMenu?.keyId === keyId) {
+      setOpenMenu(null);
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const openUp = window.innerHeight - rect.bottom < 176 && rect.top > 176;
+    setOpenMenu({
+      keyId,
+      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      right: Math.max(12, window.innerWidth - rect.right),
+      openUp,
+    });
+  }
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const close = () => setOpenMenu(null);
+    const closeOutside = (event: Event) => {
+      if (!actionsRef.current?.contains(event.target as Node)) close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        close();
+        actionsRef.current?.querySelector("button")?.focus();
+      }
+    };
+    document.addEventListener("mousedown", closeOutside);
+    document.addEventListener("focusin", closeOutside);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", closeOutside);
+      document.removeEventListener("focusin", closeOutside);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [openMenu]);
 
   const apiBaseUrl =
     typeof window !== "undefined"
@@ -478,12 +529,16 @@ export default function DashboardClient() {
           </nav>
 
           <div className="dash-topbar-actions">
-            <span className="dash-net-pill">
-              <span
-                className={`dash-dot ${config.isTestnet ? "dash-dot-warning" : "dash-dot-success"}`}
-                aria-hidden="true"
-              />
-              {config.chainName}
+            <span
+              className="dash-chain-icon-badge"
+              role="img"
+              title={config.chainName}
+              aria-label={`Network: ${config.chainName}`}
+            >
+              <BaseChainIcon size={16} />
+              {config.isTestnet && (
+                <span className="dash-chain-testnet-dot" aria-hidden="true" />
+              )}
             </span>
 
             {isConnected && address ? (
@@ -737,19 +792,20 @@ export default function DashboardClient() {
                     <th className="dash-align-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {filteredKeys.map((item) => {
-                    const pct = Math.min(
-                      100,
-                      Math.round((item.remaining / plus.credits!) * 100),
-                    );
-                    const isLow = item.remaining < 10_000;
-                    const isEditing = editingKeyId === item.id;
-                    const isCurlOpen = expandedCurlKeyId === item.id;
-                    const curlCmd = `curl -H "X-API-KEY: Bearer YOUR_API_KEY" ${apiBaseUrl}/profile/twitter,suji_yan`;
+                {filteredKeys.map((item) => {
+                  const pct = Math.min(
+                    100,
+                    Math.round((item.remaining / plus.credits!) * 100),
+                  );
+                  const isLow = item.remaining < 10_000;
+                  const menu = openMenu?.keyId === item.id ? openMenu : null;
+                  const isEditing = editingKeyId === item.id;
+                  const isCurlOpen = expandedCurlKeyId === item.id;
+                  const curlCmd = `curl -H "X-API-KEY: Bearer YOUR_API_KEY" ${apiBaseUrl}/profile/twitter,suji_yan`;
 
-                    return (
-                      <tr key={item.id}>
+                  return (
+                    <tbody key={item.id}>
+                      <tr>
                         <td data-label="Name">
                           {isEditing ? (
                             <form
@@ -787,40 +843,9 @@ export default function DashboardClient() {
                               </button>
                             </form>
                           ) : (
-                            <div className="dash-name-cell">
-                              <strong>{item.name}</strong>
-                              <button
-                                type="button"
-                                className="dash-icon-btn dash-icon-btn-sm"
-                                aria-label={`Rename ${item.name}`}
-                                onClick={() => {
-                                  setEditingKeyId(item.id);
-                                  setEditingName(item.name);
-                                }}
-                              >
-                                <EditIcon size={13} />
-                              </button>
-                            </div>
-                          )}
-                          {isCurlOpen && (
-                            <div className="dash-inline-curl">
-                              <code>{curlCmd}</code>
-                              <button
-                                type="button"
-                                className="dash-btn dash-btn-ghost dash-btn-xs"
-                                onClick={() => handleCopyCurl(item.id, curlCmd)}
-                              >
-                                {copiedCurlId === item.id ? (
-                                  <>
-                                    <CheckIcon size={12} /> Copied
-                                  </>
-                                ) : (
-                                  <>
-                                    <CopyIcon size={12} /> Copy
-                                  </>
-                                )}
-                              </button>
-                            </div>
+                            <strong className="dash-key-name" title={item.name}>
+                              {item.name}
+                            </strong>
                           )}
                         </td>
                         <td data-label="Key">
@@ -850,41 +875,80 @@ export default function DashboardClient() {
                           {formatDate(item.createdAt)}
                         </td>
                         <td data-label="Actions" className="dash-align-right">
-                          <div className="dash-row-actions">
+                          <div ref={menu ? actionsRef : null}>
                             <button
                               type="button"
-                              className="dash-btn dash-btn-secondary dash-btn-xs"
-                              onClick={() => openCheckout("topup", item.id)}
+                              className="dash-icon-btn"
+                              aria-label={`Actions for ${item.name}`}
+                              aria-expanded={!!menu}
+                              onClick={(e) => toggleMenu(item.id, e.currentTarget)}
                             >
-                              Top Up
+                              <MoreHorizontalIcon size={15} />
                             </button>
-                            <button
-                              type="button"
-                              className="dash-btn dash-btn-secondary dash-btn-xs"
-                              onClick={() => setRotateTarget(item)}
-                            >
-                              <RotateIcon size={12} />
-                              Rotate
-                            </button>
-                            <button
-                              type="button"
-                              className="dash-btn dash-btn-ghost dash-btn-xs"
-                              aria-expanded={isCurlOpen}
-                              onClick={() =>
-                                setExpandedCurlKeyId(
-                                  isCurlOpen ? null : item.id,
-                                )
-                              }
-                            >
-                              <TerminalIcon size={12} />
-                              Test
-                            </button>
+                            {menu && (
+                              <div
+                                className="dash-action-menu"
+                                style={{
+                                  top: menu.top,
+                                  right: menu.right,
+                                  transform: menu.openUp ? "translateY(-100%)" : undefined,
+                                }}
+                                onClick={() => setOpenMenu(null)}
+                              >
+                                <button type="button" onClick={() => openCheckout("topup", item.id)}>
+                                  <PlusIcon size={15} /> Top Up
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingKeyId(item.id);
+                                    setEditingName(item.name);
+                                  }}
+                                >
+                                  <EditIcon size={15} /> Rename
+                                </button>
+                                <button type="button" onClick={() => setRotateTarget(item)}>
+                                  <RotateIcon size={15} /> Rotate Key
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-expanded={isCurlOpen}
+                                  onClick={() => setExpandedCurlKeyId(isCurlOpen ? null : item.id)}
+                                >
+                                  <TerminalIcon size={15} /> Test cURL
+                                </button>
+                              </div>
+                            )}
                           </div>
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
+                      {isCurlOpen && (
+                        <tr className="dash-curl-row">
+                          <td colSpan={5}>
+                            <div className="dash-inline-curl">
+                              <code>{curlCmd}</code>
+                              <button
+                                type="button"
+                                className="dash-btn dash-btn-ghost dash-btn-xs"
+                                onClick={() => handleCopyCurl(item.id, curlCmd)}
+                              >
+                                {copiedCurlId === item.id ? (
+                                  <>
+                                    <CheckIcon size={12} /> Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <CopyIcon size={12} /> Copy
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  );
+                })}
               </table>
             )}
           </div>
@@ -918,7 +982,9 @@ export default function DashboardClient() {
                         </span>
                       </td>
                       <td data-label="Key">
-                        <strong>{payment.keyName}</strong>
+                        <strong className="dash-key-name" title={payment.keyName}>
+                          {payment.keyName}
+                        </strong>
                       </td>
                       <td data-label="Amount" className="dash-mono">
                         {formatUsdcRaw(payment.amountRaw)} USDC
