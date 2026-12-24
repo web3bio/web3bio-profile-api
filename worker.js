@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import openNextHandler from "./.open-next/worker.js";
 import {
   getBearerToken,
+  isAvatarPath,
   isTrustedOrigin,
-  requiresProfileNsApiKey,
+  isTwitterProfileNsRoute,
 } from "./utils/auth";
 import { withLogging } from "./utils/logger";
 import { extractClientIp } from "./utils/ip";
@@ -38,7 +39,7 @@ const PLAN_RATE_LIMITS = {
   pro: 80,
 };
 const BATCH_CREDITS = 5;
-const WALLET_CREDITS = 3;
+const PREMIUM_CREDITS = 3;
 const DEFAULT_CREDITS = 1;
 const RATE_LIMIT_ERROR =
   "429 Too Many Requests. Please refer to the rate limit guidelines at https://api.web3.bio/#api-key.";
@@ -159,13 +160,17 @@ function getKeyRateLimit(claims, env) {
   return Number(env.PAID_REQUESTS_PER_10_SECONDS);
 }
 
-function getEndpointCreditCost(pathname) {
-  const normalized = pathname.replace(/\/+/g, "/");
+function getEndpointCreditCost(policyPathname, rawPathname) {
+  const normalized = policyPathname.replace(/\/+/g, "/");
   if (/^\/(?:profile|ns)\/batch(?:\/|$)/.test(normalized)) {
     return BATCH_CREDITS;
   }
-  if (normalized === "/wallet" || normalized.startsWith("/wallet/")) {
-    return WALLET_CREDITS;
+  if (
+    normalized === "/wallet" ||
+    normalized.startsWith("/wallet/") ||
+    isTwitterProfileNsRoute(rawPathname)
+  ) {
+    return PREMIUM_CREDITS;
   }
   return DEFAULT_CREDITS;
 }
@@ -234,17 +239,15 @@ async function serveData(request, env, ctx, pathname, claims, requiresKey) {
   const trustedOrigin = isTrustedOrigin(request);
   const requiredRole = getRequiredRole(pathname);
   if (isRefreshPath(pathname)) {
-    if (!claims) return forbidden("API key required");
+    if (!claims) return unauthorized("API key required");
   } else if (requiresKey && !trustedOrigin && !claims) {
     return unauthorized("API key required");
   } else if (requiredRole !== null && !trustedOrigin) {
-    if (!claims) return forbidden("API key required");
+    if (!claims) return unauthorized("API key required");
     const role = Number(claims.role);
     if (!Number.isFinite(role) || role <= requiredRole) {
       return forbidden("Insufficient permissions");
     }
-  } else if (!claims && !trustedOrigin && !pathname.startsWith("/avatar/")) {
-    if (!(await allowAnonymous(env, extractClientIp(request)))) return rateLimited();
   }
 
   if (isRefreshPath(pathname) || !["GET", "HEAD"].includes(request.method)) {
@@ -297,12 +300,15 @@ async function serveData(request, env, ctx, pathname, claims, requiresKey) {
   return response;
 }
 
+function withoutApiKey(request) {
+  if (!request.headers.has("x-api-key")) return request;
+  const headers = new Headers(request.headers);
+  headers.delete("x-api-key");
+  return new Request(request, { headers });
+}
+
 async function serveAnonymous(request, env, ctx, path, requiresKey, remaining) {
-  if (request.headers.has("x-api-key")) {
-    const headers = new Headers(request.headers);
-    headers.delete("x-api-key");
-    request = new Request(request, { headers });
-  }
+  request = withoutApiKey(request);
   const response = await serveData(request, env, ctx, path, null, requiresKey);
   return clientResponse(
     response,
@@ -339,13 +345,18 @@ const handler = {
       return openNextHandler.fetch(request, env, ctx);
     }
     const balanceOnly = path === "/quota";
-    const discovery = /^\/[^/]+$/.test(path) && path !== "/api" && !STATIC_PATHS.has(path);
-    if (/^\/api\//i.test(url.pathname) && (discovery || isCacheableApiPath(path))) {
+    const requiresKey = isCacheableApiPath(path);
+    const discovery = !requiresKey && !balanceOnly &&
+      /^\/[^/]+$/.test(path) && path !== "/api" && !STATIC_PATHS.has(path);
+    if (/^\/api\//i.test(url.pathname) && (discovery || requiresKey || balanceOnly)) {
       url.pathname = url.pathname.slice(4);
       request = new Request(url, request);
     }
 
-    const requiresKey = requiresProfileNsApiKey(url.pathname);
+    if (isAvatarPath(path) || discovery) {
+      return await serveData(withoutApiKey(request), env, ctx, path, null, false);
+    }
+
     const token = getBearerToken(request.headers.get("x-api-key")?.trim()).trim();
     if (request.method === "OPTIONS" && (!token || balanceOnly)) return preflight();
     if (balanceOnly && request.method !== "GET") {
@@ -366,7 +377,7 @@ const handler = {
       "." + base64url.encode(base64url.decode(signature)));
     const keyHash = createHash("sha256").update(canonicalToken).digest("hex");
     const db = env.QUOTA_DB;
-    const cost = balanceOnly ? 1 : getEndpointCreditCost(path);
+    const cost = balanceOnly ? 1 : getEndpointCreditCost(path, url.pathname);
     const rateLimit = getKeyRateLimit(claims, env);
     let admission;
     let response;

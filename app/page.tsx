@@ -520,11 +520,9 @@ export default async function Home() {
               </div>
             </div>
             <p>
-              This documentation describes the publicly available endpoints of
-              the Web3.bio Profile API, which is a set of RESTful JSON APIs. It
-              explains how to use them and what they return. Public queries
-              support anonymous access and prepaid API keys. We will do our best
-              to maintain uptime.
+              This guide covers the Web3.bio Profile API endpoints, how to{" "}
+              <a href="#api-key" className="text-underline">authenticate requests</a>,
+              and the JSON responses you can expect.
             </p>
           </section>
           <section className="pt-4 pb-4">
@@ -714,19 +712,15 @@ export default async function Home() {
           <section className="pt-4 pb-4" id="api-key">
             <h2 className="text-bold h4">API Key and Authentication</h2>
             <p>
-              Public queries normally allow 6 requests per 10 seconds per IP.
-              Each Plus key allows 20 requests per 10 seconds and each Pro key
-              allows 80 requests per 10 seconds across all endpoints.
+              All data endpoints require a funded API key. Send it in the{" "}
+              <code>X-API-KEY: Bearer {"{API_KEY}"}</code> header. Only{" "}
+              <code>/avatar/*</code> and <code>/{"<handle>"}</code> discovery
+              are public without a key.
             </p>
             <p>
-              For <code>2xx</code> or <code>404</code> responses, including cached
-              results, standard queries such as <code>/profile</code>,{" "}
-              <code>/ns</code> and <code>/domain</code> cost 1 credit. A{" "}
-              <code>/wallet</code> request costs 3 credits. Each{" "}
-              <code>/profile/batch</code> or <code>/ns/batch</code> request costs
-              5 credits. Other responses and <code>/quota</code> cost 0 credits.
-              If your balance is too low for a request, public access rules
-              apply. For a key, contact Web3.bio via{" "}
+              Each key shares one rate limit across endpoints. Plus allows{" "}
+              <strong>20 req / 10s</strong> and Pro allows <strong>80 req / 10s</strong>.
+              To get a key, contact Web3.bio on{" "}
               <a
                 href="https://x.com/web3bio"
                 target="_blank"
@@ -745,11 +739,40 @@ export default async function Home() {
               .
             </p>
             <p>
-              Send your key in the{" "}
-              <span className="label">X-API-KEY: Bearer {`{API_KEY}`}</span> header.
+              We charge per request for <code>2xx</code> and <code>404</code>{" "}
+              responses, including cache hits. Other responses cost zero credits.
+            </p>
+            <ul>
+              <li>
+                <strong>1 credit</strong> for individual non-Twitter lookups under{" "}
+                <code>/profile/*</code>, <code>/ns/*</code> and{" "}
+                <code>/profile/web2/*</code>, plus <code>/domain</code>,{" "}
+                <code>/credential</code>, <code>/badge</code>, <code>/search</code>,{" "}
+                <code>/social</code>, <code>/partner</code> and <code>/refresh</code>.
+              </li>
+              <li>
+                <strong>3 credits</strong> for <code>/wallet/*</code> and individual
+                Twitter lookups under <code>/profile/*</code>, <code>/ns/*</code>{" "}
+                and <code>/profile/web2/*</code>.
+              </li>
+              <li>
+                <strong>5 credits</strong> per <code>/profile/batch/*</code> or{" "}
+                <code>/ns/batch/*</code> request, regardless of platform.
+              </li>
+              <li>
+                <strong>0 credits</strong> for <code>/quota</code>,{" "}
+                <code>/avatar/*</code> and <code>/{"<handle>"}</code> discovery.
+              </li>
+            </ul>
+            <p>
+              Data requests return <code>401 Unauthorized</code> if the key is
+              missing or the balance is too low. For valid keys, the response
+              reports the balance in <code>X-Quota-Remaining</code>. An invalid
+              key or insufficient permissions result in <code>403 Forbidden</code>.
+              Access to <code>/wallet/*</code> and <code>/profile/web2/*</code>{" "}
+              requires a role above 6.
             </p>
             <p>
-              Read your balance from the <code>X-Quota-Remaining</code> response header.
               If the balance cannot be confirmed, you still receive the data and the
               header is omitted. To check separately, call <code>GET /quota</code> with
               your key. This costs zero credits and counts toward your rate limit.
@@ -3189,7 +3212,8 @@ export default async function Home() {
             </p>
             <p>
               Error responses are returned with non-2xx HTTP codes, typically{" "}
-              <code>403</code> (missing, invalid, or insufficiently privileged API key), <code>404</code> (not
+              <code>401</code> (missing key or insufficient balance),{" "}
+              <code>403</code> (invalid key or insufficient permissions), <code>404</code> (not
               found), <code>429</code> (rate limited), or <code>500</code>{" "}
               (upstream/internal failure). Most endpoints include an{" "}
               <code>error</code> field with a human-readable reason.

@@ -48,7 +48,7 @@ export const BILLING_PLANS: readonly BillingPlan[] = [
     features: [
       "200,000 prepaid credits",
       "20 req / 10s rate limit",
-      "1 credit standard · 5 credits /batch",
+      "1 credit standard · 3 Twitter · 5 batch",
       "No expiry · Instant top-up",
     ],
   },
@@ -69,7 +69,7 @@ export const BILLING_PLANS: readonly BillingPlan[] = [
     features: [
       "1,200,000 prepaid credits",
       "80 req / 10s rate limit",
-      "1 credit standard · 5 credits /batch",
+      "1 credit standard · 3 Twitter · 5 batch",
       "Priority edge routing",
     ],
   },

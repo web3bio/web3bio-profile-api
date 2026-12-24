@@ -6,7 +6,7 @@ Web3.bio Profile API enables developers to easily and quickly integrate Web3 uni
 
 **Live docs:** [https://api.web3.bio](https://api.web3.bio)
 
-The REST API supports anonymous access to public data and prepaid request packs for API keys.
+See [API keys and limits](#api-keys-and-limits) for authentication and credit costs.
 
 ## Supported Platforms
 
@@ -38,7 +38,7 @@ Base URL: `https://api.web3.bio`
 | `GET /wallet/{identity}`             | Wallet holdings and positions                         |
 | `GET /avatar/{identity}`             | Profile avatar                                        |
 | `GET /avatar/svg/{identity}`         | SVG avatar                                            |
-| `GET /quota`                         | Available requests for the supplied API key           |
+| `GET /quota`                         | Remaining credits for the supplied API key            |
 
 Platform-specific routes are available under `/profile` and `/ns` for `ens`, `ethereum`, `farcaster`, `lens`, `basenames`, `linea`, `solana`, and `sns`.
 
@@ -62,17 +62,22 @@ pnpm add web3bio-profile-kit
 
 ## API keys and limits
 
-| Access | Request limit |
+All data endpoints require a funded API key in the `X-API-KEY: Bearer {API_KEY}` header. Only `/avatar/*` and `/<handle>` discovery are public without a key. To obtain a key, contact Web3.bio on [X](https://x.com/web3bio) or [Telegram](https://t.me/web3dotbio).
+
+Each key shares its rate limit across endpoints. Plus allows 20 requests per 10 seconds and Pro allows 80 requests per 10 seconds.
+
+Charges apply to `2xx` and `404` responses, including cache hits. Other responses cost zero credits.
+
+| Credits per request | Endpoints |
 | --- | --- |
-| Public requests, including keys with no credits | Normally 6 requests per 10 seconds per IP |
-| Plus plan keys with prepaid credits | 20 requests per 10 seconds per key, shared across endpoints |
-| Pro plan keys with prepaid credits | 80 requests per 10 seconds per key, shared across endpoints |
+| 1 | Individual non-Twitter lookups under `/profile/*`, `/ns/*` and `/profile/web2/*`, plus `/domain`, `/credential`, `/badge`, `/search`, `/social`, `/partner` and `/refresh` |
+| 3 | `/wallet/*` and individual Twitter lookups under `/profile/*`, `/ns/*` and `/profile/web2/*` |
+| 5 | `/profile/batch/*` and `/ns/batch/*`, regardless of platform |
+| 0 | `/quota` (key required), `/avatar/*` and `/<handle>` discovery, even with a key |
 
-Send your key in the `X-API-KEY: Bearer {API_KEY}` header. To obtain a key, contact Web3.bio on [X](https://x.com/web3bio) or [Telegram](https://t.me/web3dotbio).
+Data requests return `401 Unauthorized` for a missing key or insufficient balance. For a valid key, the response includes `X-Quota-Remaining`. An invalid key or insufficient permissions return `403 Forbidden`. Access to `/wallet/*` and `/profile/web2/*` requires a role above 6. If you receive `429`, wait for the number of seconds in `Retry-After` before trying again.
 
-While your key has enough credits for an endpoint, a data request returning `2xx` or `404` (including cached results) costs 1 credit for standard endpoints (`/profile`, `/ns`, `/domain`, etc.), 3 credits for `/wallet`, and 5 credits for `/profile/batch` or `/ns/batch`. Other responses cost zero. Once the remaining balance is below an endpoint's cost, requests follow the public access rules. An invalid key returns `403`. If you receive `429`, wait for the number of seconds in `Retry-After` before trying again.
-
-Read your balance from the `X-Quota-Remaining` response header. If the API cannot confirm the balance, you still receive the data and the header is omitted. To check your balance separately, call `GET /quota` with your key. It returns a result such as `{"remaining":98}`, costs zero credits, and counts toward your rate limit.
+If the API cannot confirm the balance, you still receive the data and the header is omitted. To check your balance separately, call `GET /quota` with your key. It returns a result such as `{"remaining":98}`, costs zero credits, and counts toward your rate limit.
 
 ## Contributing
 

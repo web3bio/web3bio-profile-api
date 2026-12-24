@@ -1,6 +1,6 @@
 # Web3.bio Profile API
 
-> Public Web3 identity profiles as JSON. GET requests work without JavaScript, cookies, an Origin header, or a browser session.
+> Web3 identity profiles as JSON for API key holders. GET requests work without JavaScript, cookies, an Origin header, or a browser session.
 
 ## Endpoints
 
@@ -13,13 +13,22 @@ URL-encode the identity as one path segment. Use the returned platform together 
 
 ## Authentication and errors
 
-- Public profile endpoints allow anonymous requests, limited to 6 requests per 10 seconds per IP. Shared crawler IPs share this allowance.
-- Fetch clients can send their own key as `X-API-KEY: Bearer YOUR_API_KEY`. Never put keys in URLs. [Obtain a key](https://api.web3.bio/#api-key).
-- Funded keys allow 20 requests per 10 seconds on Plus and 80 requests per 10 seconds on Pro, shared across endpoints. Each data request returning 2xx or 404 (including cached responses) costs 1 credit for standard endpoints (/profile, /ns, /domain, etc.), 3 credits for /wallet, and 5 credits for /profile/batch or /ns/batch. When remaining credits are below an endpoint's cost, the request follows anonymous access rules.
+All data endpoints require a funded API key in the `X-API-KEY: Bearer {API_KEY}` header. Only `/avatar/*` and `/<handle>` discovery are public without a key. Never put keys in URLs. [Obtain a key](https://api.web3.bio/#api-key).
+
+Each key shares its rate limit across endpoints. Plus allows 20 requests per 10 seconds and Pro allows 80 requests per 10 seconds.
+
+Charges apply to `2xx` and `404` responses, including cache hits. Other responses cost zero credits.
+
+| Credits per request | Endpoints |
+| --- | --- |
+| 1 | Individual non-Twitter lookups under `/profile/*`, `/ns/*` and `/profile/web2/*`, plus `/domain`, `/credential`, `/badge`, `/search`, `/social`, `/partner` and `/refresh` |
+| 3 | `/wallet/*` and individual Twitter lookups under `/profile/*`, `/ns/*` and `/profile/web2/*` |
+| 5 | `/profile/batch/*` and `/ns/batch/*`, regardless of platform |
+| 0 | `/quota` (key required), `/avatar/*` and `/<handle>` discovery, even with a key |
+
+- Data requests return `401 Unauthorized` for a missing key or insufficient balance. For a valid key, the response includes `X-Quota-Remaining`. An invalid key or insufficient permissions return `403 Forbidden`. Access to `/wallet/*` and `/profile/web2/*` requires a role above 6.
 - GET /quota returns the supplied key's available balance as `{"remaining":98}`. It is rate limited and costs zero credits. Keyed data responses include X-Quota-Remaining when the balance is available.
-- GET /profile/web2/{identity} requires an authorized API key for external clients.
-- Public API paths are open to automated crawling unless listed in robots.txt. Batch profile and `/profile/web2/` are excluded; fetch clients still need to follow the API's access rules and rate limits.
-- 403 means the API key is missing, invalid, or lacks permission. Do not retry with the same credentials.
+- Follow robots.txt and the API access rules when crawling.
 - 404 means the identity is invalid or no profile was found. A fetch failure does not prove an identity is absent.
 - 429 means rate limited. Wait at least the Retry-After number of seconds, then use bounded backoff instead of immediate parallel retries.
 - 5xx means a server or upstream failure. Retry only a limited number of times with backoff.

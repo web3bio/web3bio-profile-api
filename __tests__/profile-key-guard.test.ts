@@ -3,7 +3,10 @@ import { middleware } from "@/middleware";
 import {
   getBearerToken,
   hasApiKey,
+  isAvatarPath,
+  isSocialPath,
   isTrustedOrigin,
+  isTwitterProfileNsRoute,
   PUBLIC_PROFILE_NS_PLATFORMS,
   requiresProfileNsApiKey,
   stripOptionalApiPrefix,
@@ -91,6 +94,37 @@ describe("Profile & NS API key guard helpers", () => {
     expect(stripOptionalApiPrefix("/api/domain/vitalik.eth")).toBe(
       "/api/domain/vitalik.eth",
     );
+  });
+
+  it.each([
+    "/profile/twitter,suji_yan",
+    "/profile/twitter%2Csuji_yan",
+    "/profile//twitter,suji_yan",
+    "/profile/suji_yan.twitter",
+    "/profile/twitter/suji_yan",
+    "/ns/twitter,suji_yan",
+    "/ns/dwr.twitter",
+    "/ns/twitter/suji_yan",
+    "/profile/web2/twitter,suji_yan",
+    "/profile/web2/suji_yan.twitter",
+    "/api/profile/twitter,suji_yan",
+  ])("recognizes %s as a Twitter lookup", (path) => {
+    expect(isTwitterProfileNsRoute(path)).toBe(true);
+  });
+
+  it.each([
+    "/profile/vitalik.eth",
+    "/profile/brad.crypto",
+    "/ns/unstoppabledomains/brad.crypto",
+    "/ns/tedko.github",
+    "/ns/sujiyan.discord",
+    "/ns/0xhelena.bluesky",
+    "/profile/sujiyan.bnb",
+    "/profile/web2/vitalik.eth",
+    "/profile/batch/%5B%22twitter%2Csuji_yan%22%5D",
+    "/search?platform=twitter&identity=suji_yan",
+  ])("excludes %s from Twitter pricing", (path) => {
+    expect(isTwitterProfileNsRoute(path)).toBe(false);
   });
 
   it.each([
@@ -190,24 +224,25 @@ describe("middleware x-api-key guard priority over default key fill", () => {
     }
   });
 
-  it.each([
-    "/profile/vitalik.eth",
-    "/profile/ens/vitalik.eth",
-    "/profile/bonfida.sol",
-    "/ns/solana/4JBz4tAKgAmxjDPHHi9HRLj14RsCQJyuCkCFKnpz7B9s",
-    "/profile/sujiyan.base.eth",
-    "/ns/linea/184.linea.eth",
-    "/profile/dwr",
-    "/ns/lens/sujiyan.lens",
-  ])("fills default key for keyless allowlisted request %s", (path) => {
-    const response = middleware(new NextRequest(`https://api.web3.bio${path}`));
-    expect(response.status).toBe(200);
-    expect(response.headers.get("x-middleware-request-x-api-key")).toBe(
-      "default-general-key",
-    );
+  it("recognizes avatar and social paths only at route boundaries", () => {
+    expect(isAvatarPath("/api//AVATAR/vitalik.eth")).toBe(true);
+    expect(isAvatarPath("/avatars")).toBe(false);
+    expect(isSocialPath("/api//SocialGraph/identities")).toBe(true);
+    expect(isSocialPath("/socials")).toBe(false);
   });
 
   it.each([
+    "/profile/vitalik.eth",
+    "/ns/bonfida.sol",
+    "/domain/vitalik.eth",
+    "/search",
+    "/api/search",
+    "/social/vitalik.eth",
+    "/credential/vitalik.eth",
+    "/badge/vitalik.eth",
+    "/wallet/vitalik.eth",
+    "/partner/etherscan/vitalik.eth",
+    "/refresh/vitalik.eth",
     "/profile/twitter,suji_yan",
     "/ns/dwr.twitter",
     "/profile/unstoppabledomains/brad.crypto",
@@ -243,10 +278,15 @@ describe("middleware x-api-key guard priority over default key fill", () => {
     }
   });
 
-  it("fills default key for blank Bearer header on allowlisted routes", () => {
+  it.each([
+    ["/avatar/vitalik.eth", undefined],
+    ["/api/avatar/vitalik.eth", "Bearer caller-token"],
+    ["/social/vitalik.eth", "Bearer caller-token"],
+    ["/api/social/identities", "Bearer caller-token"],
+  ])("uses the general graph key for %s", (path, key) => {
     const response = middleware(
-      new NextRequest("https://api.web3.bio/profile/vitalik.eth", {
-        headers: { "x-api-key": "Bearer   " },
+      new NextRequest(`https://api.web3.bio${path}`, {
+        headers: key ? { "x-api-key": key } : {},
       }),
     );
     expect(response.status).toBe(200);
@@ -255,14 +295,23 @@ describe("middleware x-api-key guard priority over default key fill", () => {
     );
   });
 
-  it("preserves caller x-api-key without overwriting with default key", () => {
+  it.each([
+    "/profile/vitalik.eth",
+    "/profile/twitter,suji_yan",
+    "/api/ns/bonfida.sol",
+    "/wallet/vitalik.eth",
+    "/search",
+  ])("preserves the caller key for %s", (path) => {
     const response = middleware(
-      new NextRequest("https://api.web3.bio/profile/twitter,suji_yan", {
-        headers: { "x-api-key": "Bearer caller-token" },
+      new NextRequest(`https://api.web3.bio${path}`, {
+        headers: { "x-api-key": "Bearer caller-token", "cf-connecting-ip": "192.0.2.1" },
       }),
     );
     expect(response.status).toBe(200);
-    expect(response.headers.get("x-middleware-request-x-api-key")).toBeNull();
+    expect(response.headers.get("x-middleware-request-x-api-key")).toBe("Bearer caller-token");
+    if (path.endsWith(".sol")) {
+      expect(response.headers.get("x-middleware-rewrite")).toContain("/bonfida.sns");
+    }
   });
 
   it("exempts trustedOrigin and fills default key for gated routes", () => {
@@ -306,6 +355,13 @@ describe("Profile & NS API key guard E2E", () => {
   };
 
   it.each([
+    "/profile/vitalik.eth",
+    "/ns/bonfida.sol",
+    "/profile/sujiyan.lens",
+    "/profile/unknownplatform,alice",
+    "/search",
+    "/api/search",
+    "/api/refresh/vitalik.eth",
     "/profile/twitter,suji_yan",
     "/ns/dwr.twitter",
     "/profile/unstoppabledomains/brad.crypto",
@@ -338,17 +394,11 @@ describe("Profile & NS API key guard E2E", () => {
     });
   });
 
-  // Keep keyless non-gated requests <= 4 to stay under Cloudflare Worker's 6 req / 10s rate limit in CI.
-  it.each([
-    ["/profile/vitalik.eth", 200],
-    ["/ns/bonfida.sol", 200],
-    ["/profile/sujiyan.lens", 200],
-    ["/profile/unknownplatform,alice", 404],
-  ] as const)(
-    "keeps keyless access for allowlisted or invalid handle %s (%i)",
-    async (path, expectedStatus) => {
-      const res = await fetchRaw(path);
-      expect(res.status).toBe(expectedStatus);
+  it.each(["/avatar/vitalik.eth", "/vitalik.eth"])(
+    "keeps %s public without an API key",
+    async (path) => {
+      const res = await fetch(apiBase + path, { redirect: "manual" });
+      expect(path.startsWith("/avatar/") ? [200, 307] : [200]).toContain(res.status);
     },
   );
 

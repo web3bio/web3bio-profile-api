@@ -116,12 +116,12 @@ describe("Worker API", () => {
   });
 
   it("serves an identical cached GET with the original response headers", async () => {
-    const first = await request("/profile/alice.eth");
-    const second = await request("/profile/alice.eth");
+    const first = await request("/profile/alice.eth", paid);
+    const second = await request("/profile/alice.eth", paid);
     expect(await second.json()).toEqual(await first.json());
     expect(second.headers.get("x-cache-hit")).toBe("HIT");
     expect(second.headers.get("x-request-platform")).toBe("ens");
-    expect(second.headers.get("vary")).toBe("Origin, Accept-Encoding, X-API-Key");
+    expect(second.headers.get("vary")).toBe("Origin, Accept-Encoding");
     expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -144,7 +144,7 @@ describe("Worker API", () => {
       openNextHandler.fetch.mockImplementation(async () =>
         Response.json({ error: "original error" }, { status }),
       );
-      const response = await request("/profile/alice.eth");
+      const response = await request("/profile/alice.eth", paid);
       expect(response.status).toBe(status);
       expect(await response.json()).toEqual({ error: "original error" });
       expect(response.headers.get("cache-control")).toBe("no-store");
@@ -170,9 +170,9 @@ describe("Worker API", () => {
   });
 
   it.each(["POST", "OPTIONS"])("does not reuse GET data for %s", async (method) => {
-    await request("/profile/alice.eth");
+    await request("/profile/alice.eth", paid);
     openNextHandler.fetch.mockResolvedValue(new Response(null, { status: 204 }));
-    const response = await request("/profile/alice.eth", { method });
+    const response = await request("/profile/alice.eth", { ...paid, method });
     expect(response.status).toBe(204);
     expect(await response.text()).toBe("");
     expect(cache.match).toHaveBeenCalledTimes(1);
@@ -180,8 +180,8 @@ describe("Worker API", () => {
   });
 
   it("returns HEAD headers without the cached GET body", async () => {
-    await request("/profile/alice.eth");
-    const response = await request("/profile/alice.eth", { method: "HEAD" });
+    await request("/profile/alice.eth", paid);
+    const response = await request("/profile/alice.eth", { ...paid, method: "HEAD" });
     expect(response.status).toBe(200);
     expect(response.body).toBeNull();
     expect(response.headers.get("x-cache-hit")).toBe("HIT");
@@ -190,18 +190,18 @@ describe("Worker API", () => {
 
   it("does not populate the GET cache from a HEAD miss", async () => {
     openNextHandler.fetch.mockResolvedValue(new Response(null, { status: 200 }));
-    await request("/profile/alice.eth", { method: "HEAD" });
+    await request("/profile/alice.eth", { ...paid, method: "HEAD" });
     expect(cache.put).not.toHaveBeenCalled();
   });
 
   it("serves the same cached JSON to browser and AI user agents", async () => {
     const browser = await request("/profile/alice.eth", {
-      headers: { "user-agent": "Mozilla/5.0" },
+      headers: { ...paid.headers, "user-agent": "Mozilla/5.0" },
     });
     const expected = await browser.json();
     for (const userAgent of ["ChatGPT-User/1.0", "OAI-SearchBot/1.3", "Claude-User/1.0"]) {
       const response = await request("/profile/alice.eth", {
-        headers: { "user-agent": userAgent },
+        headers: { ...paid.headers, "user-agent": userAgent },
       });
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toContain("application/json");
@@ -236,15 +236,17 @@ describe("Worker API", () => {
       message: "API key required",
     });
 
-    for (const web2Path of [
+    for (const restrictedPath of [
+      "/wallet/vitalik.eth",
       "/profile/web2/alice.eth",
       "/profile/web2/alice.eth/",
       "/profile/web2//alice.eth",
       "/profile//web2/alice.eth",
     ]) {
       jwtVerify.mockResolvedValueOnce({ payload: { role: 6 } });
-      const lowRole = await request(web2Path, paid);
+      const lowRole = await request(restrictedPath, paid);
       expect(lowRole.status).toBe(403);
+      expect(await lowRole.json()).toEqual({ error: "Forbidden", message: "Insufficient permissions" });
       expect(lowRole.headers.get("X-Quota-Remaining")).toBe("10");
     }
 
@@ -254,7 +256,7 @@ describe("Worker API", () => {
 
   it("returns readable rate-limit errors and a retry delay for AI clients", async () => {
     env.API_RATE_LIMIT.limit.mockResolvedValue({ success: false });
-    const response = await request("/profile/alice.eth", {
+    const response = await request("/quota", {
       headers: { "user-agent": "ChatGPT-User/1.0" },
     });
     expect(response.status).toBe(429);
@@ -271,28 +273,73 @@ describe("Worker API", () => {
     expect(env.API_RATE_LIMIT.limit).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps authorization ahead of cache lookup", async () => {
-    await request("/wallet/alice.eth", { headers: { "x-api-key": "valid" } });
-    const response = await request("/wallet/alice.eth");
-    expect(response.status).toBe(403);
-    expect(cache.match).toHaveBeenCalledTimes(1);
-    expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
+  it.each([
+    "/profile/vitalik.eth",
+    "/ns/bonfida.sol",
+    "/domain/vitalik.eth",
+    "/credential/vitalik.eth",
+    "/badge/vitalik.eth",
+    "/search",
+    "/social/vitalik.eth",
+    "/wallet/vitalik.eth",
+    "/partner/etherscan/vitalik.eth",
+    "/refresh/vitalik.eth",
+  ])("rejects keyless requests to %s and its API alias before D1 or cache access", async (path) => {
+    for (const url of [path, "/api" + path]) {
+      const response = await request(url);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: "Unauthorized", message: "API key required" });
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+    }
+    expect(env.QUOTA_DB.batch).not.toHaveBeenCalled();
+    expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
+    expect(cache.match).not.toHaveBeenCalled();
+    expect(openNextHandler.fetch).not.toHaveBeenCalled();
+  });
+
+  it("requires a key for refresh even for trusted origins", async () => {
+    const response = await request("/refresh/vitalik.eth", { headers: { origin: "https://web3.bio" } });
+    expect(response.status).toBe(401);
+    expect(openNextHandler.fetch).not.toHaveBeenCalled();
   });
 
   it.each([
-    "/profile/twitter,suji_yan",
-    "/ns/dwr.twitter",
-    "/profile/unstoppabledomains/brad.crypto",
-    "/ns/unstoppabledomains/brad.crypto",
-    "/profile/batch/%5B%22ens%2Calice.eth%22%5D",
-    "/ns/batch/%5B%22ens%2Calice.eth%22%5D",
-    "/ns/batch/universal/%5B%22ens%2Calice.eth%22%5D",
-    "/api/profile/twitter,suji_yan",
-  ])("requires funded x-api-key (401) ahead of cache and rate limits for %s unless trustedOrigin", async (path) => {
+    ["/avatar/vitalik.eth", 86400],
+    ["/avatar/twitter,suji_yan", 86400],
+    ["/api/avatar/svg/vitalik.eth", 2592000],
+    ["/vitalik.eth", 0],
+    ["/api/vitalik.eth", 0],
+  ])("ignores keys and skips billing for %s", async (path, ttl) => {
+    for (const init of [paid, undefined, { headers: { "x-api-key": "invalid" } }]) {
+      const response = await request(path, init);
+      expect(response.status).toBe(200);
+      expect(response.headers.has("X-Quota-Remaining")).toBe(false);
+      if (ttl) expect(response.headers.get("Cache-Control")).toContain("max-age=" + ttl);
+    }
+    expect(jwtVerify).not.toHaveBeenCalled();
+    expect(env.QUOTA_DB.batch).not.toHaveBeenCalled();
+    expect(env.API_RATE_LIMIT.limit).not.toHaveBeenCalled();
+    expect(cache.put).toHaveBeenCalledTimes(ttl ? 1 : 0);
+    expect(openNextHandler.fetch).toHaveBeenCalledTimes(ttl ? 1 : 3);
+    for (const [req] of openNextHandler.fetch.mock.calls) {
+      expect(req.headers.has("x-api-key")).toBe(false);
+    }
+  });
+
+  it.each([
+    ["/profile/twitter,suji_yan", 3],
+    ["/ns/dwr.twitter", 3],
+    ["/profile/unstoppabledomains/brad.crypto", 1],
+    ["/ns/unstoppabledomains/brad.crypto", 1],
+    ["/profile/batch/%5B%22ens%2Calice.eth%22%5D", 5],
+    ["/ns/batch/%5B%22ens%2Calice.eth%22%5D", 5],
+    ["/ns/batch/universal/%5B%22ens%2Calice.eth%22%5D", 5],
+    ["/api/profile/twitter,suji_yan", 3],
+  ])("requires funded x-api-key (401) ahead of cache and rate limits for %s unless trustedOrigin", async (path, cost) => {
     const authed = await request(path, paid);
     expect(authed.status).toBe(200);
     expect(authed.headers.get("cache-control")).toBe("no-store");
-    expect(authed.headers.get("X-Quota-Remaining")).toBe(path.includes("/batch/") ? "5" : "9");
+    expect(authed.headers.get("X-Quota-Remaining")).toBe(String(10 - cost));
 
     const d1CallsAfterAuthed = env.QUOTA_DB.batch.mock.calls.length;
     const verifyCallsAfterAuthed = jwtVerify.mock.calls.length;
@@ -342,20 +389,13 @@ describe("Worker API", () => {
     expect(invalidKey.status).toBe(403);
   });
 
-  it("keeps case-sensitive Solana addresses allowlisted without an API key", async () => {
-    for (const path of [`/profile/${solana}`, `/api/ns/${solana}`]) {
-      const response = await request(path);
-      expect(response.status).toBe(200);
-    }
-  });
-
   it("reuses restricted data at the edge and keeps the trusted-origin response private downstream", async () => {
     await request("/wallet/alice.eth", paid);
     const trusted = await request("/wallet/alice.eth", { headers: { origin: "https://web3.bio" } });
     expect(trusted.headers.get("X-CACHE-HIT")).toBe("HIT");
     expect(trusted.headers.get("Cache-Control")).toBe("no-store");
     expect(trusted.headers.has("X-Quota-Remaining")).toBe(false);
-    expect((await request("/wallet/alice.eth")).status).toBe(403);
+    expect((await request("/wallet/alice.eth")).status).toBe(401);
   });
 
   it("locates an issued key by its hash for raw and Bearer headers", async () => {
@@ -371,23 +411,49 @@ describe("Worker API", () => {
   });
 
   it("still rejects invalid tokens and rate-limited requests on cache hits", async () => {
-    await request("/profile/alice.eth");
+    jwtVerify.mockResolvedValue({ payload: { role: 8, rateLimit: 1 } });
+    await request("/profile/alice.eth", paid);
     jwtVerify.mockRejectedValueOnce(new Error("invalid"));
     const invalid = await request("/profile/alice.eth", {
       headers: { "x-api-key": "invalid" },
     });
     expect(invalid.status).toBe(403);
-    env.API_RATE_LIMIT.limit.mockResolvedValueOnce({ success: false });
-    expect((await request("/profile/alice.eth")).status).toBe(429);
+    expect(await invalid.json()).toEqual({ error: "Forbidden", message: "Invalid API token" });
+    expect((await request("/profile/alice.eth", paid)).status).toBe(429);
     expect(cache.match).toHaveBeenCalledTimes(1);
   });
 
   it.each([
-    ["/profile/alice.eth", 1],
-    ["/ns/alice.eth", 1],
-    ["/domain/alice.eth", 1],
-    ["/wallet/alice.eth", 3],
+    ...[
+      "0x9a96f14e39fe946014ff1a11540c4d4f7b441006",
+      solana,
+      "bonfida.sol",
+      "vitalik.eth",
+      "sujiyan.base.eth",
+      "184.linea.eth",
+      "dwr",
+      "sujiyan.lens",
+    ].flatMap(handle => [[`/profile/${handle}`, 1], [`/ns/${handle}`, 1]]),
+    [`/api/ns/${solana}`, 1],
+    ["/domain/brad.crypto", 1],
+    ["/credential/vitalik.eth", 1],
+    ["/badge/vitalik.eth", 1],
+    ["/search", 1],
+    ["/api/search", 1],
+    ["/social/vitalik.eth", 1],
+    ["/partner/etherscan/vitalik.eth", 1],
+    ["/refresh/vitalik.eth", 1],
+    ["/profile/brad.crypto", 1],
+    ["/ns/tedko.github", 1],
+    ["/profile/web2/vitalik.eth", 1],
+    ["/profile/twitter,suji_yan", 3],
+    ["/ns/dwr.twitter", 3],
+    ["/profile/twitter/suji_yan", 3],
+    ["/profile/web2/twitter,suji_yan", 3],
+    ["/wallet", 3],
+    ["/wallet/vitalik.eth", 3],
     ["/api/wallet/alice.eth", 3],
+    ["/profile/batch/%5B%22twitter%2Csuji_yan%22%5D", 5],
     ["/profile/batch/%5B%22alice.eth%22%5D", 5],
     ["/profile//batch/%5B%22alice.eth%22%5D", 5],
     ["/ns/batch/%5B%22alice.eth%22%5D", 5],
@@ -399,16 +465,20 @@ describe("Worker API", () => {
   });
 
   it.each([
-    ["/wallet/alice.eth", 2, 403],
-    ["/profile/batch/%5B%22alice.eth%22%5D", 4, 401],
-  ])("rejects underfunded %s without consuming credits or a rate slot", async (path, credits, status) => {
+    ["/wallet/vitalik.eth", 2],
+    ["/profile/twitter,suji_yan", 2],
+    ["/profile/batch/%5B%22alice.eth%22%5D", 4],
+  ])("rejects underfunded %s without consuming credits or a rate slot", async (path, credits) => {
     topup("low", credits);
     const init = { headers: { "x-api-key": "low" } };
     const denied = await request(path, init);
-    expect(denied.status).toBe(status);
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get("Cache-Control")).toBe("no-store");
+    expect(await denied.json()).toEqual({ error: "Unauthorized", message: "API key required" });
+    expect(cache.match).not.toHaveBeenCalled();
     expect(denied.headers.get("X-Quota-Remaining")).toBe(String(credits));
     expect(db.prepare("SELECT count(*) AS n FROM quota_requests").get().n).toBe(0);
-    const standard = await request("/profile/twitter,suji_yan", init);
+    const standard = await request("/profile/vitalik.eth", init);
     expect(standard.status).toBe(200);
     expect(standard.headers.get("X-Quota-Remaining")).toBe(String(credits - 1));
   });
@@ -445,7 +515,7 @@ describe("Worker API", () => {
     },
   );
 
-  it("admits overlapping requests on the last 3 credits and downgrades after settlement", async () => {
+  it("admits overlapping requests on the last 3 credits and rejects further requests after settlement", async () => {
     topup("last", 3);
     const init = { headers: { "x-api-key": "last" } };
     const { promise: entered, resolve: started } = Promise.withResolvers();
@@ -458,7 +528,7 @@ describe("Worker API", () => {
       const second = await request("/api/wallet/second.eth", init);
       expect(second.status).toBe(200);
       expect(second.headers.get("X-Quota-Remaining")).toBe("0");
-      expect((await request("/wallet/third.eth", init)).status).toBe(403);
+      expect((await request("/wallet/third.eth", init)).status).toBe(401);
     } finally {
       finish(Response.json({ wallet: true }));
     }
@@ -466,9 +536,11 @@ describe("Worker API", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("X-Quota-Remaining")).toBe("0");
     expect(await (await request("/quota", init)).json()).toEqual({ remaining: 0 });
-    const ordinary = await request("/profile/alice.eth", init);
-    expect(ordinary.status).toBe(200);
-    expect(openNextHandler.fetch.mock.lastCall[0].headers.has("x-api-key")).toBe(false);
+    const ordinary = await request("/profile/vitalik.eth", init);
+    expect(ordinary.status).toBe(401);
+    expect(ordinary.headers.get("X-Quota-Remaining")).toBe("0");
+    expect(ordinary.headers.get("Cache-Control")).toBe("no-store");
+    expect(openNextHandler.fetch).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -591,23 +663,23 @@ describe("Worker API", () => {
     for (const value of ["", "   ", "Bearer   "]) {
       const empty = { headers: { "x-api-key": value } };
       const response = await request("/profile/alice.eth", empty);
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(401);
       expect(response.headers.has("X-Quota-Remaining")).toBe(false);
-      expect(openNextHandler.fetch.mock.lastCall[0].headers.has("x-api-key")).toBe(false);
-      expect((await request("/wallet/alice.eth", empty)).status).toBe(403);
+      expect(openNextHandler.fetch).not.toHaveBeenCalled();
+      expect((await request("/wallet/alice.eth", empty)).status).toBe(401);
       expect((await request("/profile/twitter,suji_yan", empty)).status).toBe(401);
       expect((await request("/profile/alice.eth", { ...empty, method: "OPTIONS" })).status).toBe(204);
     }
     const empty = { headers: { "x-api-key": "" } };
     env.API_RATE_LIMIT.limit.mockResolvedValue({ success: false });
     expect((await request("/quota", empty)).status).toBe(429);
-    expect((await request("/profile/alice.eth", empty)).status).toBe(429);
+    expect((await request("/profile/alice.eth", empty)).status).toBe(401);
     expect(env.QUOTA_DB.batch).not.toHaveBeenCalled();
     expect(jwtVerify).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["/billing/%2e%2e/wallet/vitalik.eth", 403],
+    ["/billing/%2e%2e/wallet/vitalik.eth", 401],
     ["/dashboard/%2e%2e/profile/twitter,suji_yan", 401],
     ["/api/billing/%2e%2e%2fwallet/vitalik.eth", 403],
   ])("keeps traversal through %s behind the API guard", async (path, status) => {
@@ -638,7 +710,7 @@ describe("Worker API", () => {
     expect(options.headers.get("X-Quota-Remaining")).toBe("8");
   });
 
-  it("preserves POST batches and strips the customer key after its last credit", async () => {
+  it("preserves authenticated POST batches and denies them after the last credit", async () => {
     topup("batch", 1);
     const body = { queryIds: ["ens,a.eth", "ens,b.eth"] };
     openNextHandler.fetch.mockImplementation(async (req) => Response.json({
@@ -648,11 +720,13 @@ describe("Worker API", () => {
       method: "POST", body: JSON.stringify(body),
       headers: { "Content-Type": "application/json", "x-api-key": "batch" },
     };
-    const paidBatch = await request("/api/socialgraph/identities", init);
+    const paidBatch = await request("/api/social/identities", init);
     expect(await paidBatch.json()).toEqual({ body, key: "batch" });
     expect(paidBatch.headers.get("X-Quota-Remaining")).toBe("0");
-    const ordinaryBatch = await request("/socialgraph/identities", init);
-    expect(await ordinaryBatch.json()).toEqual({ body, key: null });
+    const denied = await request("/social/identities", init);
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get("X-Quota-Remaining")).toBe("0");
+    expect(openNextHandler.fetch).toHaveBeenCalledTimes(1);
     expect(cache.put).not.toHaveBeenCalled();
   });
 
@@ -757,7 +831,7 @@ describe("Worker API", () => {
 
   it("bypasses caching for refresh and purges matching case-sensitive keys", async () => {
     const path = `/profile/solana/${solana}`;
-    await request(path);
+    await request(path, paid);
     await purgeWorkerCache("solana", solana, origin);
     expect(await cache.match(workerCacheKey(path, origin))).toBeUndefined();
     cache.match.mockClear();
@@ -774,7 +848,7 @@ describe("Worker API", () => {
     cache.match.mockRejectedValueOnce(new Error("cache unavailable"));
     const log = jest.spyOn(console, "error").mockImplementation(() => {});
     try {
-      const response = await request("/profile/alice.eth");
+      const response = await request("/profile/alice.eth", paid);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual([{ identity: "alice.eth", platform: "ens" }]);
     } finally {
@@ -804,11 +878,12 @@ describe("Worker API", () => {
       associatedAccounts: [],
     }));
     const path = "/social/identities/lens,sujiyan.lens";
-    await request(path);
-    const hit = await request(path);
+    await request(path, paid);
+    const hit = await request(path, paid);
     expect(hit.headers.get("x-cache-hit")).toBe("HIT");
-    expect(hit.headers.get("cache-control")).toContain("max-age=2592000");
-    const mixed = await request("/social/identities/lens,SujiYan.lens");
+    expect(hit.headers.get("cache-control")).toBe("no-store");
+    expect(cache.put.mock.calls[0][1].headers.get("cache-control")).toContain("max-age=2592000");
+    const mixed = await request("/social/identities/lens,SujiYan.lens", paid);
     expect((await mixed.json()).queryId).toBe("lens,SujiYan.lens");
     expect(openNextHandler.fetch).toHaveBeenCalledTimes(2);
     await purgeWorkerCache("lens", "sujiyan.lens", origin);
@@ -828,7 +903,7 @@ describe("Worker API", () => {
     for (const id of ["lens,sujiyan.lens", "farcaster,#12396"]) {
       const response = await request("/social/identities", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...paid.headers, "Content-Type": "application/json" },
         body: JSON.stringify({ queryIds: [id] }),
       });
       expect(await response.json()).toEqual([id]);
@@ -849,16 +924,17 @@ describe("Worker API", () => {
       });
     });
     const path = `/social/following/${target}/lens,SujiYan.lens?page=0&limit=50`;
-    await request(path);
-    const hit = await request(path);
+    await request(path, paid);
+    const hit = await request(path, paid);
     expect(hit.headers.get("x-cache-hit")).toBe("HIT");
-    expect(hit.headers.get("cache-control")).toContain("max-age=2592000");
+    expect(hit.headers.get("cache-control")).toBe("no-store");
+    expect(cache.put.mock.calls[0][1].headers.get("cache-control")).toContain("max-age=2592000");
     expect((await hit.json()).queryId).toBe("lens,SujiYan.lens");
-    const lower = await request(path.replace("SujiYan", "sujiyan"));
+    const lower = await request(path.replace("SujiYan", "sujiyan"), paid);
     expect((await lower.json()).queryId).toBe("lens,sujiyan.lens");
-    const next = await request(path.replace("page=0", "page=1"));
+    const next = await request(path.replace("page=0", "page=1"), paid);
     expect((await next.json()).pagination.page).toBe(1);
-    await request(path.replace("limit=50", "limit=100"));
+    await request(path.replace("limit=50", "limit=100"), paid);
     expect(openNextHandler.fetch).toHaveBeenCalledTimes(4);
   });
 

@@ -1,11 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { hasApiKey, isTrustedOrigin, requiresProfileNsApiKey } from "@/utils/auth";
+import { hasApiKey, isAvatarPath, isSocialPath, isTrustedOrigin } from "@/utils/auth";
 import { extractClientIp } from "@/utils/ip";
 
 export const config = {
   matcher: [
-    "/(avatar|domain|ns|profile|credential|badge|search|social|wallet|partner)/:path*",
-    "/api/(ns|profile)/:path*",
+    "/search",
+    "/api/search",
+    "/(avatar|domain|ns|profile|credential|badge|search|social|wallet|partner|refresh)/:path*",
+    "/api/(avatar|domain|ns|profile|credential|badge|search|social|wallet|partner|refresh)/:path*",
   ],
 };
 
@@ -26,7 +28,9 @@ export function middleware(req: NextRequest) {
   } catch {}
 
   const headers = req.headers;
-  const requiresKey = requiresProfileNsApiKey(url.pathname);
+  const avatarPath = isAvatarPath(url.pathname);
+  const socialPath = isSocialPath(url.pathname);
+  const requiresKey = !avatarPath;
   const trustedOrigin = isTrustedOrigin(req);
   const hasKey = hasApiKey(headers);
 
@@ -48,12 +52,9 @@ export function middleware(req: NextRequest) {
   const shouldSetClientIp =
     clientIp !== "unknown" && headers.get("x-client-ip") !== clientIp;
   const generalKey = process.env.GENERAL_IDENTITY_GRAPH_API_KEY || "";
-  const isSocialPath =
-    url.pathname.startsWith("/social/") ||
-    url.pathname.startsWith("/api/social/");
   const shouldSetApiKey =
     generalKey !== "" &&
-    (isSocialPath || (!hasKey && (!requiresKey || trustedOrigin)));
+    (socialPath || avatarPath || (!hasKey && trustedOrigin));
 
   if (!(shouldSetClientIp || shouldSetApiKey || shouldRewrite)) {
     return NextResponse.next();
