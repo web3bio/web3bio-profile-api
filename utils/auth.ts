@@ -64,7 +64,7 @@ export function hasApiKey(headers: HeaderReader): boolean {
 }
 
 export function stripOptionalApiPrefix(pathname: string): string {
-  return pathname.replace(/^\/api(?=\/(?:profile|ns)(?:\/|$))/i, "");
+  return pathname.replace(/\/+/g, "/").replace(/^\/api(?=\/(?:profile|ns)(?:\/|$))/i, "");
 }
 
 export function isAvatarPath(pathname: string): boolean {

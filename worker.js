@@ -57,13 +57,18 @@ function isCacheableApiPath(pathname) {
   return CACHEABLE_API_PATHS.has(topLevelPath);
 }
 
+const textEncoder = new TextEncoder();
+let cachedJwtSecret;
+let cachedJwtKey;
+
 async function verifyAuth(token, env) {
   if (!env.JWT_KEY) return null;
   try {
-    const { payload } = await jwtVerify(
-      token,
-      new TextEncoder().encode(env.JWT_KEY),
-    );
+    if (cachedJwtSecret !== env.JWT_KEY) {
+      cachedJwtKey = textEncoder.encode(env.JWT_KEY);
+      cachedJwtSecret = env.JWT_KEY;
+    }
+    const { payload } = await jwtVerify(token, cachedJwtKey);
     return payload;
   } catch {
     return null;
@@ -322,7 +327,7 @@ function policyPath(pathname) {
   try {
     pathname = decodeURI(pathname);
   } catch { /* The route handler will report malformed identities. */ }
-  return pathname.toLowerCase().replace(/^\/api(?=\/)/, "").replace(/\/+$/, "");
+  return pathname.toLowerCase().replace(/\/+/g, "/").replace(/^\/api(?=\/)/, "").replace(/\/+$/, "");
 }
 
 function unavailable() {
@@ -348,8 +353,9 @@ const handler = {
     const requiresKey = isCacheableApiPath(path);
     const discovery = !requiresKey && !balanceOnly &&
       /^\/[^/]+$/.test(path) && path !== "/api" && !STATIC_PATHS.has(path);
-    if (/^\/api\//i.test(url.pathname) && (discovery || requiresKey || balanceOnly)) {
-      url.pathname = url.pathname.slice(4);
+    const collapsedPathname = url.pathname.replace(/\/+/g, "/");
+    if (/^\/api\//i.test(collapsedPathname) && (discovery || requiresKey || balanceOnly)) {
+      url.pathname = collapsedPathname.slice(4);
       request = new Request(url, request);
     }
 

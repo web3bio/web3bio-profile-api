@@ -238,6 +238,8 @@ describe("Worker API", () => {
 
     for (const restrictedPath of [
       "/wallet/vitalik.eth",
+      "//wallet/vitalik.eth",
+      "/api//wallet/vitalik.eth",
       "/profile/web2/alice.eth",
       "/profile/web2/alice.eth/",
       "/profile/web2//alice.eth",
@@ -282,6 +284,8 @@ describe("Worker API", () => {
     "/search",
     "/social/vitalik.eth",
     "/wallet/vitalik.eth",
+    "//wallet/vitalik.eth",
+    "//profile/vitalik.eth",
     "/partner/etherscan/vitalik.eth",
     "/refresh/vitalik.eth",
   ])("rejects keyless requests to %s and its API alias before D1 or cache access", async (path) => {
@@ -448,6 +452,8 @@ describe("Worker API", () => {
     ["/profile/web2/vitalik.eth", 1],
     ["/profile/twitter,suji_yan", 3],
     ["/ns/dwr.twitter", 3],
+    ["//profile/twitter,suji_yan", 3],
+    ["/api//profile/twitter,suji_yan", 3],
     ["/profile/twitter/suji_yan", 3],
     ["/profile/web2/twitter,suji_yan", 3],
     ["/wallet", 3],
@@ -682,8 +688,12 @@ describe("Worker API", () => {
     ["/billing/%2e%2e/wallet/vitalik.eth", 401],
     ["/dashboard/%2e%2e/profile/twitter,suji_yan", 401],
     ["/api/billing/%2e%2e%2fwallet/vitalik.eth", 403],
+    ["//dashboard/%2e%2e%2fwallet/vitalik.eth", 403],
+    ["/api//billing/%2e%2e%2fwallet/vitalik.eth", 403],
   ])("keeps traversal through %s behind the API guard", async (path, status) => {
-    expect((await request(path)).status).toBe(status);
+    const response = await request(path);
+    expect(response.status).toBe(status);
+    if (status === 403) expect(await response.json()).toMatchObject({ message: "Invalid path" });
     expect(openNextHandler.fetch).not.toHaveBeenCalled();
   });
 

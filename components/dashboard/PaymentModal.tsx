@@ -146,6 +146,8 @@ export default function PaymentModal({
   });
 
   const claimTransaction = useCallback(async (tx: PendingTx) => {
+    if (cancelledRef.current) return;
+    let networkErrors = 0;
     setStage("confirming");
     setError(null);
 
@@ -157,13 +159,14 @@ export default function PaymentModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(tx),
         });
-        if (res.status === 429 || res.status === 503) {
+        networkErrors = 0;
+        if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
           const seconds =
             Number(res.headers.get("Retry-After")) || (res.status === 429 ? 5 : 4);
           await waitWithHiddenPause(seconds * 1000);
           continue;
         }
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (cancelledRef.current) return;
 
         if (res.status === 202) {
@@ -210,7 +213,8 @@ export default function PaymentModal({
           return;
         }
       } catch (err) {
-        if (attempt >= 2) {
+        networkErrors++;
+        if (networkErrors >= 3) {
           setStage("error");
           setError(
             err instanceof Error
@@ -323,6 +327,7 @@ export default function PaymentModal({
 
     setStage("switching_network");
     setAddingChain(false);
+    let hash: PendingTx["txHash"];
     try {
       const authorized = await ensureWalletAuthorized({ connector, expectedAddress: address });
       if (address && authorized.toLowerCase() !== address.toLowerCase()) {
@@ -339,37 +344,40 @@ export default function PaymentModal({
       if (cancelledRef.current) return;
 
       setStage("signing_tx");
-      const hash = await writeContractAsync({
+      hash = await writeContractAsync({
         address: config.usdcAddress,
         abi: erc20Abi,
         functionName: "transfer",
         args: [config.treasuryAddress, BigInt(plan.priceRaw)],
         chainId: config.chainId,
       });
-      const tx: PendingTx = {
-        txHash: hash,
-        planId: plan.id,
-        action: mode,
-        ...(mode === "create" ? { name: keyName.trim() } : { keyId: selectedKeyId }),
-      };
-      onPendingTxChange(tx);
-      if (cancelledRef.current) return;
-      setTransaction(tx);
-      setStage("confirming");
-      const receipt = await publicClient
-        ?.waitForTransactionReceipt({
-          hash,
-          confirmations: config.minConfirmations,
-          timeout: 25_000,
-        })
-        .catch(() => null);
-      if (!receipt) await waitWithHiddenPause(3000);
-      await claimTransaction(tx);
     } catch (err) {
       setStage("idle");
       setAddingChain(false);
       setError(formatWalletError(err, "Transaction was cancelled."));
+      return;
     }
+
+    const tx: PendingTx = {
+      txHash: hash,
+      planId: plan.id,
+      action: mode,
+      ...(mode === "create" ? { name: keyName.trim() } : { keyId: selectedKeyId }),
+    };
+    onPendingTxChange(tx);
+    if (cancelledRef.current) return;
+    setTransaction(tx);
+    setStage("confirming");
+    const receipt = await publicClient
+      ?.waitForTransactionReceipt({
+        hash,
+        confirmations: config.minConfirmations,
+        timeout: 25_000,
+      })
+      .catch(() => null);
+    if (!receipt) await waitWithHiddenPause(3000);
+    if (cancelledRef.current) return;
+    await claimTransaction(tx);
   }
 
   const step1Done = stage === "confirming" || stage === "completed" || Boolean(txHash);

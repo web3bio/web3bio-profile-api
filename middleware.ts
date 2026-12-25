@@ -31,7 +31,8 @@ export function middleware(req: NextRequest) {
   const avatarPath = isAvatarPath(url.pathname);
   const socialPath = isSocialPath(url.pathname);
   const requiresKey = !avatarPath;
-  const trustedOrigin = isTrustedOrigin(req);
+  const refreshPath = /^\/(?:api\/)?refresh(?:\/|$)/i.test(url.pathname.replace(/\/+/g, "/"));
+  const trustedOrigin = !refreshPath && isTrustedOrigin(req);
   const hasKey = hasApiKey(headers);
 
   if (req.method !== "OPTIONS" && requiresKey && !hasKey && !trustedOrigin) {

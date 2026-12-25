@@ -21,7 +21,7 @@ import {
   signDashboardSession,
 } from "@/utils/billing/session";
 
-const HEX_SIGNATURE_RE = /^0x[0-9a-fA-F]+$/;
+const HEX_SIGNATURE_RE = /^0x(?:[0-9a-fA-F]{2})+$/;
 
 export async function POST(req: NextRequest) {
   try {

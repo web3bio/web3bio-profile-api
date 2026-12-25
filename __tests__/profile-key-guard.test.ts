@@ -84,6 +84,14 @@ describe("Profile & NS API key guard helpers", () => {
     ).toBe(false);
   });
 
+  it.each(["//profile/twitter,suji_yan", "/api//profile/twitter,suji_yan"])(
+    "normalizes duplicate slashes for Twitter pricing on %s",
+    (path) => {
+      expect(stripOptionalApiPrefix(path)).toBe("/profile/twitter,suji_yan");
+      expect(isTwitterProfileNsRoute(path)).toBe(true);
+    },
+  );
+
   it("strips optional /api prefix only before /profile and /ns", () => {
     expect(stripOptionalApiPrefix("/api/profile/twitter,suji_yan")).toBe(
       "/profile/twitter,suji_yan",
@@ -313,6 +321,19 @@ describe("middleware x-api-key guard priority over default key fill", () => {
       expect(response.headers.get("x-middleware-rewrite")).toContain("/bonfida.sns");
     }
   });
+
+  it.each(["/refresh/vitalik.eth", "/api//refresh/vitalik.eth"])(
+    "requires a caller key on %s even for trusted origins",
+    (path) => {
+      const response = middleware(
+        new NextRequest("https://api.web3.bio" + path, {
+          headers: { origin: "https://web3.bio" },
+        }),
+      );
+      expect(response.status).toBe(401);
+      expect(response.headers.get("x-middleware-request-x-api-key")).toBeNull();
+    },
+  );
 
   it("exempts trustedOrigin and fills default key for gated routes", () => {
     const response = middleware(

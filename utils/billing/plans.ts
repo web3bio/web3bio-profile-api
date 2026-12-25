@@ -124,6 +124,8 @@ export function formatUsdcRaw(amountRaw: string): string {
   }
 }
 
+const CREDITS_FORMATTER = new Intl.NumberFormat("en-US");
+
 export function formatCredits(credits: number): string {
-  return new Intl.NumberFormat("en-US").format(credits);
+  return CREDITS_FORMATTER.format(credits);
 }

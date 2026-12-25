@@ -60,6 +60,17 @@ const FALLBACK_CONFIG: PublicBillingConfig = {
 
 const PENDING_TX_STORAGE = "w3b_pending_billing_tx";
 
+const JWT_TOKEN_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+function readPendingTransactions(): Record<string, PendingTx> {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(PENDING_TX_STORAGE) ?? "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
 interface Checkout {
   mode: PaymentModalMode;
   keyId?: string | null;
@@ -69,21 +80,24 @@ function shortAddress(address: string) {
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
 }
 
+const DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+const DATE_TIME_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function formatDate(unixSeconds: number) {
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(new Date(unixSeconds * 1000));
+  return DATE_FORMATTER.format(unixSeconds * 1000);
 }
 
 function formatDateTime(unixSeconds: number) {
-  return new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(unixSeconds * 1000));
+  return DATE_TIME_FORMATTER.format(unixSeconds * 1000);
 }
 
 async function requestSignInNonce(wallet: `0x${string}`) {
@@ -99,6 +113,7 @@ async function requestSignInNonce(wallet: `0x${string}`) {
 
 export default function DashboardClient() {
   const { address, isConnected, connector } = useAccount();
+  const loadSeqRef = useRef(0);
   const wasConnectedRef = useRef(false);
   const { signMessageAsync } = useSignMessage();
   const { openWalletModal } = useWalletModal();
@@ -125,7 +140,7 @@ export default function DashboardClient() {
     (Checkout & { pendingTx?: PendingTx }) | null
   >(null);
   const [pendingByWallet, setPendingByWallet] = useState<Record<string, PendingTx>>(
-    () => JSON.parse(sessionStorage.getItem(PENDING_TX_STORAGE) ?? "{}"),
+    readPendingTransactions,
   );
   const [rotateTarget, setRotateTarget] = useState<WalletKeyRecord | null>(
     null,
@@ -210,10 +225,14 @@ export default function DashboardClient() {
   }
 
   useEffect(() => {
-    if (Object.keys(pendingByWallet).length) {
-      sessionStorage.setItem(PENDING_TX_STORAGE, JSON.stringify(pendingByWallet));
-    } else {
-      sessionStorage.removeItem(PENDING_TX_STORAGE);
+    try {
+      if (Object.keys(pendingByWallet).length) {
+        sessionStorage.setItem(PENDING_TX_STORAGE, JSON.stringify(pendingByWallet));
+      } else {
+        sessionStorage.removeItem(PENDING_TX_STORAGE);
+      }
+    } catch {
+      // Keep pending transfers in memory when storage is unavailable.
     }
   }, [pendingByWallet]);
 
@@ -247,7 +266,9 @@ export default function DashboardClient() {
   }, []);
 
   const loadDashboard = useCallback(async (expectedWallet: string | null) => {
+    const seq = ++loadSeqRef.current;
     if (!expectedWallet) {
+      setLoadingDashboard(false);
       setDashboard(null);
       return;
     }
@@ -255,11 +276,13 @@ export default function DashboardClient() {
     setBannerError(null);
     try {
       const res = await fetch("/api/billing/keys", { cache: "no-store" });
+      if (seq !== loadSeqRef.current) return;
       if (res.status === 401) {
         setDashboard(null);
         return;
       }
       const data = await res.json();
+      if (seq !== loadSeqRef.current) return;
       if (!res.ok) {
         setDashboard(null);
         setBannerError(data.error || "Unable to load API keys.");
@@ -270,14 +293,16 @@ export default function DashboardClient() {
         data.wallet.toLowerCase() !== expectedWallet
       ) {
         await fetch("/api/billing/auth/logout", { method: "POST" });
+        if (seq !== loadSeqRef.current) return;
         setDashboard(null);
         return;
       }
       setDashboard(data);
     } catch {
+      if (seq !== loadSeqRef.current) return;
       setBannerError("Network error while loading API keys.");
     } finally {
-      setLoadingDashboard(false);
+      if (seq === loadSeqRef.current) setLoadingDashboard(false);
     }
   }, []);
 
@@ -377,7 +402,7 @@ export default function DashboardClient() {
       return;
     }
     const token = raw.replace(/^bearer\s+/i, "").trim();
-    if (!token.includes(".")) {
+    if (!JWT_TOKEN_RE.test(token) || matchesName) {
       setQuotaLookup({ loading: false });
       return;
     }
@@ -493,7 +518,12 @@ export default function DashboardClient() {
   const canCreateMore = keys.length < config.maxKeysPerWallet;
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
-  const isJwtQuery = trimmedQuery.replace(/^bearer\s+/i, "").includes(".");
+  // Three-part names such as api.web3.bio also match the token pattern.
+  const tokenLike = JWT_TOKEN_RE.test(trimmedQuery.replace(/^bearer\s+/i, ""));
+  const matchesName = tokenLike && (activeTab === "history"
+    ? payments.some((payment) => payment.keyName.toLowerCase().includes(trimmedQuery))
+    : keys.some((key) => key.name.toLowerCase().includes(trimmedQuery)));
+  const isJwtQuery = tokenLike && !matchesName;
   const filteredKeys =
     trimmedQuery && !isJwtQuery
       ? keys.filter(
