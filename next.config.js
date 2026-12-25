@@ -1,3 +1,9 @@
+const { initOpenNextCloudflareForDev } = require("@opennextjs/cloudflare");
+
+if (process.env.NODE_ENV === "development") {
+  initOpenNextCloudflareForDev();
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -5,14 +11,16 @@ const nextConfig = {
   poweredByHeader: false,
   compress: true,
 
-  // Rewrite all paths to /api/ for API routing
+  // Match native dynamic routes before trying public API aliases.
   async rewrites() {
-    return [
-      {
-        source: "/:path*",
-        destination: "/api/:path*",
-      },
-    ];
+    return {
+      fallback: [
+        {
+          source: "/:path*",
+          destination: "/api/:path*",
+        },
+      ],
+    };
   },
 
   // Redirect /api to root
@@ -74,6 +82,11 @@ const nextConfig = {
   // Disable image optimization for static export compatibility
   images: {
     unoptimized: true,
+  },
+
+  webpack: (config) => {
+    config.externals.push("pino-pretty", "lokijs", "encoding");
+    return config;
   },
 };
 

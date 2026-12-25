@@ -8,8 +8,12 @@ export const queryClient = async (
   headers?: AuthHeaders,
   baseUrl?: string,
 ) => {
-  const apiBase = baseUrl || process.env.BASE_URL || "http://localhost:3000";
-  const key = process.env.PROFILE_TEST_API_KEY || process.env.GENERAL_IDENTITY_GRAPH_API_KEY;
+  const apiBase =
+    baseUrl || process.env.PAID_TEST_BASE_URL || process.env.BASE_URL || "http://localhost:3000";
+  const key =
+    process.env.PAID_TEST_API_KEY ||
+    process.env.PROFILE_TEST_API_KEY ||
+    process.env.GENERAL_IDENTITY_GRAPH_API_KEY;
   const requestHeaders = { ...(key && { "x-api-key": key }), ...headers };
   const send = () => fetch(apiBase + path, { headers: requestHeaders });
   let response = await send();

@@ -3,6 +3,7 @@ packages:
 pmOnFail: ignore
 allowBuilds:
   '@parcel/watcher': true
+  '@reown/appkit': false
   esbuild: true
   sharp: true
   unrs-resolver: true

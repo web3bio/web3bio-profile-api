@@ -64,7 +64,53 @@ export function hasApiKey(headers: HeaderReader): boolean {
 }
 
 export function stripOptionalApiPrefix(pathname: string): string {
-  return pathname.replace(/^\/api(?=\/(?:profile|ns)(?:\/|$))/i, "");
+  return pathname.replace(/\/+/g, "/").replace(/^\/api(?=\/(?:profile|ns)(?:\/|$))/i, "");
+}
+
+export function isAvatarPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+/g, "/").replace(/^\/api(?=\/)/i, "");
+  return /^\/avatar(?:\/|$)/i.test(normalized);
+}
+
+export function isSocialPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+/g, "/").replace(/^\/api(?=\/)/i, "");
+  return /^\/(?:social|socialgraph)(?:\/|$)/i.test(normalized);
+}
+
+export function isTwitterProfileNsRoute(pathname: string): boolean {
+  const normalized = stripOptionalApiPrefix(pathname);
+  const match = /^\/(profile|ns)\/(.+)$/i.exec(normalized);
+  if (!match) return false;
+
+  const root = match[1].toLowerCase();
+  const segments = match[2]
+    .replace(/\/+$/, "")
+    .split("/")
+    .filter(Boolean);
+  if (segments.length === 0) return false;
+
+  const first = safeDecode(segments[0]).trim().toLowerCase();
+  if (first === "batch") return false;
+
+  const rest =
+    root === "profile" && first === "web2" ? segments.slice(1) : segments;
+  if (rest.length === 0) return false;
+
+  const head = safeDecode(rest[0]).trim().toLowerCase();
+  if (rest.length >= 2) {
+    return head === Platform.twitter;
+  }
+
+  const handle = safeDecode(rest[0]).trim();
+  if (!handle) return false;
+
+  const resolved = resolveIdentity(handle);
+  if (!resolved) return false;
+
+  const commaIndex = resolved.indexOf(",");
+  if (commaIndex <= 0) return false;
+
+  return resolved.slice(0, commaIndex).toLowerCase() === Platform.twitter;
 }
 
 export function requiresProfileNsApiKey(pathname: string): boolean {

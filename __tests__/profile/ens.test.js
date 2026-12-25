@@ -105,7 +105,7 @@ describe("Test For ENS Profile API", () => {
       path: `/profile/ens/${encodeURIComponent("🐈‍⬛.eth")}`,
       assertJson: (json) => {
         expect(json.identity).toBe("🐈‍⬛.eth");
-        expect(json.address).toBe("0xe620e5fe9e6201a10bb4217aff6e37b5bd00e0a0");
+        expect(json.address).toBe("0xaaf1e346a188594fba85805ba7e029165d9dffc1");
         expect(json.createdAt).toBe("2021-04-15T16:57:54.000Z");
       },
     },

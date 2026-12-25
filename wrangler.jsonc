@@ -14,7 +14,7 @@
   },
   "keep_vars": true,
   "vars": {
-    "PAID_REQUESTS_PER_10_SECONDS": 50,
+    "PAID_REQUESTS_PER_10_SECONDS": 20,
   },
   "d1_databases": [
     {

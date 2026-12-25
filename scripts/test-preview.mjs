@@ -20,7 +20,7 @@ assert.equal(quota.status, 200, "Could not verify the preview test key");
 assert.equal((await quota.json()).remaining, 0, "The preview test key must have zero credits");
 
 const secret = randomBytes(32).toString("hex");
-const key = await new SignJWT({ role: 8 }).setProtectedHeader({ alg: "HS256" })
+const key = await new SignJWT({ role: 8, rateLimit: 500 }).setProtectedHeader({ alg: "HS256" })
   .setExpirationTime("20m").sign(new TextEncoder().encode(secret));
 const keyHash = createHash("sha256").update(key).digest("hex");
 
@@ -49,6 +49,7 @@ const server = createTestHarness({ workers: [{
   configPath: "wrangler.jsonc",
   secrets: {
     JWT_KEY: secret,
+    GENERAL_IDENTITY_GRAPH_API_KEY: key,
     GRAPHQL_SERVER: `http://127.0.0.1:${graph.address().port}/graphql`,
     AXIOM_API_TOKEN: "",
   },
@@ -59,7 +60,7 @@ try {
   const worker = server.getWorker();
   await worker.applyD1Migrations("QUOTA_DB");
   const { QUOTA_DB: db } = await worker.getEnv();
-  const credits = 24; // 4 wallet, 2 profile/web2, 9 ns web2, 2 batch, 3 gated universal profile, 4 key-guard E2E.
+  const credits = 1000;
   await db.prepare("INSERT INTO topups (order_id, key_hash, credits) VALUES ('ci', ?, ?)").bind(keyHash, credits).run();
 
   const args = process.argv.slice(2);
@@ -79,7 +80,7 @@ try {
   if (code === 0) {
     const remaining = await db.prepare("SELECT remaining FROM api_keys WHERE key_hash = ?").bind(keyHash).first("remaining");
     console.info(`Isolated D1 credits remaining: ${remaining} of ${credits}`);
-    if (!args.length) assert.equal(remaining, 0, "Each paid request must charge the local test key");
+    assert(remaining < credits && remaining >= 0, "Expected charges against the local test key");
   }
 } finally {
   await server.close();

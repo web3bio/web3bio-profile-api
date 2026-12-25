@@ -29,17 +29,14 @@ export const expectPaidJsonCase = async (testCase) => {
   const { PAID_TEST_BASE_URL: local, PAID_TEST_API_KEY: key } = process.env;
   if (!local) return expectJsonCase(testCase);
 
-  const deniedStatus = testCase.deniedStatus ?? (
-    /^\/(?:api\/)?(?:profile|ns)(?:\/|$)/i.test(testCase.path) ? 401 : 403
-  );
   await expectJsonCase({
     path: testCase.path,
-    expectedStatus: deniedStatus,
+    expectedStatus: testCase.deniedStatus ?? 401,
     assertJson: (json, res) => {
       expect(res.headers.get("X-Quota-Remaining")).toBe("0");
       expect(json.message).toBe("API key required");
     },
-  }, { "x-api-key": process.env.ZERO_BALANCE_TEST_API_KEY });
+  }, { "x-api-key": process.env.ZERO_BALANCE_TEST_API_KEY }, process.env.BASE_URL);
   const result = await expectJsonCase(testCase, { "x-api-key": key }, local);
   expect(result.res.headers.get("X-Quota-Remaining")).toMatch(/^\d+$/);
   return result;
